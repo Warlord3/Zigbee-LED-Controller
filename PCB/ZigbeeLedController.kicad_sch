@@ -9905,7 +9905,7 @@
 				(justify right)
 			)
 		)
-		(property "Value" "22uF"
+		(property "Value" "10uF"
 			(at 123.698 38.862 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -12757,7 +12757,7 @@
 				(justify right)
 			)
 		)
-		(property "Value" "22uF"
+		(property "Value" "10uF"
 			(at 116.078 38.862 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -13078,7 +13078,7 @@
 				(justify right)
 			)
 		)
-		(property "Value" "22uF"
+		(property "Value" "10uF"
 			(at 100.838 38.862 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -14734,7 +14734,7 @@
 				(justify right)
 			)
 		)
-		(property "Value" "22uF"
+		(property "Value" "10uF"
 			(at 108.458 38.862 0)
 			(show_name no)
 			(do_not_autoplace no)
