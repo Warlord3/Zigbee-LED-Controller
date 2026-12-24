@@ -122,24 +122,21 @@ void zigbee_ota_handle_progress(ezb_zcl_ota_upgrade_client_progress_message_t *m
         err = esp_ota_end(handle);
         active = false;
         if (err == ESP_OK)
-            err = esp_ota_set_boot_partition(partition);
-        if (err == ESP_OK)
             applied = true;
         break;
     case EZB_ZCL_OTA_UPGRADE_PROGRESS_FINISH:
         if (!applied)
             err = ESP_ERR_INVALID_STATE;
         else
-            esp_restart();
+        {
+            err = esp_ota_set_boot_partition(partition);
+            if (err == ESP_OK)
+                esp_restart();
+        }
         break;
     case EZB_ZCL_OTA_UPGRADE_PROGRESS_ABORT:
         abortTransfer();
-        if (applied)
-        {
-            err = esp_ota_set_boot_partition(esp_ota_get_running_partition());
-            if (err == ESP_OK)
-                applied = false;
-        }
+        applied = false;
         break;
     default:
         err = ESP_ERR_NOT_SUPPORTED;
@@ -149,20 +146,7 @@ void zigbee_ota_handle_progress(ezb_zcl_ota_upgrade_client_progress_message_t *m
     {
         ESP_LOGE(kTag, "OTA progress %d failed: %s", message->in.progress, esp_err_to_name(err));
         abortTransfer();
+        applied = false;
     }
     message->out.result = err == ESP_OK ? EZB_ZCL_STATUS_SUCCESS : EZB_ZCL_STATUS_ABORT;
-}
-
-esp_err_t zigbee_ota_confirm_running()
-{
-    const esp_partition_t *running = esp_ota_get_running_partition();
-    esp_ota_img_states_t state;
-    const esp_err_t err = esp_ota_get_state_partition(running, &state);
-    if (err == ESP_ERR_NOT_FOUND)
-        return ESP_OK;
-    if (err != ESP_OK)
-        return err;
-    if (state == ESP_OTA_IMG_PENDING_VERIFY)
-        return esp_ota_mark_app_valid_cancel_rollback();
-    return ESP_OK;
 }

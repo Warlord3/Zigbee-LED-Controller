@@ -31,3 +31,25 @@ Before normal use, test a complete update and verify pairing, saved settings,
 and LED behavior. Also test interrupted transfers, power loss, rollback, and
 serial recovery. Image-format validation and ESP-IDF image validation are not
 a substitute for signed firmware or a trusted release source.
+
+## Rollback behavior
+
+The inactive application slot is selected for boot only after the image has
+been received and validated and the OTA transfer finishes. Aborted or invalid
+transfers leave the running firmware selected.
+
+On the first boot of an update, the firmware allows 60 seconds for local
+initialization and successful Zigbee stack startup. If both succeed, it confirms
+the image; if startup fails or times out, it requests rollback and reboot.
+Zigbee network availability is not required for confirmation. A reset before
+confirmation also causes the rollback-enabled bootloader to select the previous
+bootable application. The trial firmware will not erase the default NVS
+partition when its initialization fails.
+
+Rollback requires a rollback-enabled **installed bootloader**, a compatible
+partition table, and a bootable previous application. The timeout requires the
+FreeRTOS scheduler to run; failures after confirmation are not automatically
+detected. App rollback does not revert NVS or other data changes, so firmware
+updates must keep persistent data compatible with the previous version.
+If rollback cannot be started, the error is logged and serial recovery may be
+required. Hardware recovery and power-interruption tests are still required.

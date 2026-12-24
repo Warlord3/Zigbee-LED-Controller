@@ -1,4 +1,5 @@
 #include "button_events.hpp"
+#include "ota_boot_check.hpp"
 #include "rgbw_led.hpp"
 #include "rgbw_pwm_encoder.hpp"
 #include "zigbee_app.hpp"
@@ -70,14 +71,6 @@ namespace
 
     void buttonTask(void *)
     {
-        gpio_config_t config{};
-        config.pin_bit_mask = (1ULL << kButtonPins[0]) | (1ULL << kButtonPins[1]);
-        config.mode = GPIO_MODE_INPUT;
-        config.pull_up_en = GPIO_PULLUP_ENABLE;
-        config.pull_down_en = GPIO_PULLDOWN_DISABLE;
-        config.intr_type = GPIO_INTR_DISABLE;
-        ESP_ERROR_CHECK(gpio_config(&config));
-
         while (true)
         {
             const uint32_t now_ms = static_cast<uint32_t>(esp_log_timestamp());
@@ -95,8 +88,17 @@ extern "C" void app_main(void)
 {
     esp_log_level_set("*", ESP_LOG_INFO);
     esp_log_level_set(kTag, ESP_LOG_DEBUG);
+    ESP_ERROR_CHECK(ota_boot_check_start());
     ESP_ERROR_CHECK(pwm_encoder.initialize());
     ESP_ERROR_CHECK(led.setColor({0, 0, 0, 0}));
+    gpio_config_t config{};
+    config.pin_bit_mask = (1ULL << kButtonPins[0]) | (1ULL << kButtonPins[1]);
+    config.mode = GPIO_MODE_INPUT;
+    config.pull_up_en = GPIO_PULLUP_ENABLE;
+    config.pull_down_en = GPIO_PULLDOWN_DISABLE;
+    config.intr_type = GPIO_INTR_DISABLE;
+    ESP_ERROR_CHECK(gpio_config(&config));
     ESP_ERROR_CHECK(zigbee_app_start(led));
     ESP_ERROR_CHECK(xTaskCreate(buttonTask, "button_events", 3072, nullptr, 5, nullptr) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
+    ota_boot_check_local_ready();
 }

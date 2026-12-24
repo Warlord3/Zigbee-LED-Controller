@@ -3,6 +3,7 @@ idf_component_register(
         "main.cpp"
        
         "src/button_events.cpp"
+        "src/ota_boot_check.cpp"
         "src/rgbw_pwm_encoder.cpp"
         "src/zigbee_app.cpp"
         "src/zigbee_ota.cpp"

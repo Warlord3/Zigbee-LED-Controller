@@ -13,6 +13,7 @@
 #include "nvs_flash.h"
 #include "esp_zigbee.h"
 #include "rgbw_color_math.hpp"
+#include "ota_boot_check.hpp"
 #include "zigbee_ota.hpp"
 #include "ezbee/zha.h"
 
@@ -960,11 +961,12 @@ namespace
             if (params == nullptr)
             {
                 ESP_LOGE(kTag, "Zigbee startup signal has no status");
+                ota_boot_check_failed();
                 return true;
             }
             if (params->status == EZB_BDB_STATUS_SUCCESS)
             {
-                ESP_ERROR_CHECK(zigbee_ota_confirm_running());
+                ota_boot_check_zigbee_ready();
                 if (ezb_bdb_is_factory_new())
                 {
                     startCommissioning(EZB_BDB_MODE_NETWORK_STEERING);
@@ -973,6 +975,7 @@ namespace
             else
             {
                 ESP_LOGE(kTag, "Zigbee startup failed with status %u", params->status);
+                ota_boot_check_failed();
             }
             return true;
         }
@@ -1028,6 +1031,8 @@ esp_err_t zigbee_app_start(RgbwLed &led)
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND)
     {
+        ESP_RETURN_ON_FALSE(!ota_boot_check_is_trial_boot(), err, kTag,
+                            "Refusing to erase NVS during OTA verification");
         ESP_RETURN_ON_ERROR(nvs_flash_erase(), kTag, "Failed to erase NVS");
         err = nvs_flash_init();
     }

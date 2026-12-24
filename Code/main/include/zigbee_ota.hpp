@@ -10,4 +10,3 @@ constexpr uint32_t kOtaFileVersion = 1;
 esp_err_t zigbee_ota_add_cluster(ezb_af_ep_desc_t endpoint);
 void zigbee_ota_handle_progress(ezb_zcl_ota_upgrade_client_progress_message_t *message);
 void zigbee_ota_handle_query(ezb_zcl_ota_upgrade_query_next_image_rsp_message_t *message);
-esp_err_t zigbee_ota_confirm_running();
