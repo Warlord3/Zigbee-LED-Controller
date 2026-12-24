@@ -1,8 +1,10 @@
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <vector>
 
 #include "button_events.hpp"
+#include "ota_image.hpp"
 #include "rgbw_color_math.hpp"
 #include "rgbw_led.hpp"
 #include "rgbw_pwm_math.hpp"
@@ -146,13 +148,74 @@ static void testSecondLongPressKeepsFirstSingleEvent()
     assert(events[1].event == ButtonEvent::LongPress);
 }
 
-int main()
+static std::vector<uint8_t> otaImage()
 {
+    std::vector<uint8_t> data(66, 0);
+    data[0] = 0x1e; data[1] = 0xf1; data[2] = 0xee; data[3] = 0x0b;
+    data[5] = 1; data[6] = 56;
+    data[10] = 0x34; data[11] = 0x12; data[12] = 1;
+    data[14] = 2; data[52] = 66; data[58] = 4;
+    data[62] = 11; data[63] = 22; data[64] = 33; data[65] = 44;
+    return data;
+}
+
+static void testOtaImageFragments()
+{
+    const auto data = otaImage();
+    OtaImage image(0x1234, 1, 2, data.size(), 4);
+    std::vector<uint8_t> output;
+    for (size_t offset = 0; offset < data.size();)
+    {
+        const size_t size = std::min<size_t>(7, data.size() - offset);
+        const uint8_t *payload = nullptr;
+        size_t length = 0;
+        assert(image.consume(offset, data.data() + offset, size, payload, length));
+        if (length)
+            output.insert(output.end(), payload, payload + length);
+        offset += size;
+    }
+    assert(image.complete());
+    assert((output == std::vector<uint8_t>{11, 22, 33, 44}));
+}
+
+static void testOtaImageRejectsInvalidData()
+{
+    const auto original = otaImage();
+    const uint8_t *payload = nullptr;
+    size_t length = 0;
+
+    for (const size_t index : {size_t(0), size_t(10), size_t(14), size_t(52), size_t(56), size_t(58)})
+    {
+        auto data = original;
+        data[index] ^= 0x01;
+        OtaImage image(0x1234, 1, 2, data.size(), 4);
+        assert(!image.consume(0, data.data(), data.size(), payload, length));
+        assert(!image.complete());
+    }
+    OtaImage oversized(0x1234, 1, 2, original.size(), 3);
+    assert(!oversized.consume(0, original.data(), original.size(), payload, length));
+    OtaImage offset(0x1234, 1, 2, original.size(), 4);
+    assert(!offset.consume(1, original.data(), 1, payload, length));
+    OtaImage truncated(0x1234, 1, 2, original.size(), 4);
+    assert(truncated.consume(0, original.data(), original.size() - 1, payload, length));
+    assert(!truncated.complete());
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 2 && std::strcmp(argv[1], "--ota") == 0)
+    {
+        testOtaImageFragments();
+        testOtaImageRejectsInvalidData();
+        return 0;
+    }
     testLedStateChangesOnlyAfterSuccessfulEncode();
     testPwmValueMapping();
     testMiredColorTemperatureMapping();
     testHueSaturationColorMapping();
     testSingleDoubleLongAndBounce();
     testSecondLongPressKeepsFirstSingleEvent();
+    testOtaImageFragments();
+    testOtaImageRejectsInvalidData();
     return 0;
 }

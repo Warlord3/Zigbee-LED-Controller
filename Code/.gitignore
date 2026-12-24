@@ -25,6 +25,7 @@ build/
 *.exe # For any host-side utilities compiled on Windows
 
 # ESP-IDF specific build outputs
+!/partitions.csv
 *.bin
 *.elf
 *.map

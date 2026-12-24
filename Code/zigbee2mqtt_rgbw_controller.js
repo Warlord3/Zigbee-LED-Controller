@@ -2,7 +2,7 @@ import * as m from 'zigbee-herdsman-converters/lib/modernExtend';
 
 export default {
     // Diese beiden Werte findest du in Zigbee2MQTT unter dem Gerät -> Tab "Über" (About)
-    zigbeeModel: ['RGBW-CONTROLLER'],
+    zigbeeModel: ['RGBW-Controller', 'RGBW-CONTROLLER'],
     model: 'RGBW-CONTROLLER',
     vendor: 'Jan Eric Traut',
     description: 'Eigener RGBW LED-Controller',

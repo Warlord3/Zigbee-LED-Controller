@@ -17,6 +17,7 @@ namespace
     bool active = false;
     bool checked = false;
     bool applied = false;
+    uint32_t target_version = 0;
 
     void abortTransfer()
     {
@@ -52,6 +53,7 @@ namespace
         }
         active = true;
         checked = false;
+        target_version = start.file_version;
         ESP_LOGI(kTag, "Receiving firmware version %lu", static_cast<unsigned long>(start.file_version));
         return ESP_OK;
     }
@@ -100,13 +102,19 @@ void zigbee_ota_handle_progress(ezb_zcl_ota_upgrade_client_progress_message_t *m
         err = receive(message->in.receiving);
         break;
     case EZB_ZCL_OTA_UPGRADE_PROGRESS_CHECK:
-        if (!active || !image || !image->complete())
+        if (!active || !image || !image->complete() ||
+            message->in.check.manuf_code != kOtaManufacturer ||
+            message->in.check.image_type != kOtaImageType ||
+            message->in.check.file_version != target_version)
             err = ESP_ERR_INVALID_SIZE;
         else
             checked = true;
         break;
     case EZB_ZCL_OTA_UPGRADE_PROGRESS_APPLY:
-        if (!active || !checked)
+        if (!active || !checked ||
+            message->in.apply.manuf_code != kOtaManufacturer ||
+            message->in.apply.image_type != kOtaImageType ||
+            message->in.apply.file_version != target_version)
         {
             err = ESP_ERR_INVALID_STATE;
             break;
