@@ -5,7 +5,7 @@
 
 constexpr uint16_t kOtaManufacturer = 0x1234;
 constexpr uint16_t kOtaImageType = 0x0001;
-constexpr uint32_t kOtaFileVersion = 1;
+constexpr uint32_t kOtaFileVersion = 3;
 
 esp_err_t zigbee_ota_add_cluster(ezb_af_ep_desc_t endpoint);
 void zigbee_ota_handle_progress(ezb_zcl_ota_upgrade_client_progress_message_t *message);

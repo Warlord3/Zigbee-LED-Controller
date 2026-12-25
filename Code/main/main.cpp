@@ -3,6 +3,7 @@
 #include "rgbw_led.hpp"
 #include "rgbw_pwm_encoder.hpp"
 #include "zigbee_app.hpp"
+#include "zigbee_ota.hpp"
 
 #include "driver/gpio.h"
 #include "esp_check.h"
@@ -88,6 +89,8 @@ extern "C" void app_main(void)
 {
     esp_log_level_set("*", ESP_LOG_INFO);
     esp_log_level_set(kTag, ESP_LOG_DEBUG);
+    ESP_LOGI(kTag, "Current firmware version: %lu (0x%08lx)",
+             static_cast<unsigned long>(kOtaFileVersion), static_cast<unsigned long>(kOtaFileVersion));
     ESP_ERROR_CHECK(ota_boot_check_start());
     ESP_ERROR_CHECK(pwm_encoder.initialize());
     ESP_ERROR_CHECK(led.setColor({0, 0, 0, 0}));

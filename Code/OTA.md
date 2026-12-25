@@ -14,6 +14,10 @@ and file version `1` in `main/include/zigbee_ota.hpp`. The manufacturer code is
 an example, not an assigned manufacturer identity. Resolve the permanent
 identity before distributing firmware. Each later firmware build must increment
 the compiled file version and use that same version in its OTA image header.
+The light endpoint exposes this number as a decimal string in the standard
+Basic cluster `SWBuildID` attribute (`0x4000`). Zigbee2MQTT reads it as the
+software build ID during device interview; re-interview after flashing if the
+previously cached version is shown.
 
 Only a Zigbee OTA file with a 56-byte mandatory header, no optional fields, and
 one upgrade-image sub-element is accepted. Espressif's
@@ -31,6 +35,15 @@ Before normal use, test a complete update and verify pairing, saved settings,
 and LED behavior. Also test interrupted transfers, power loss, rollback, and
 serial recovery. Image-format validation and ESP-IDF image validation are not
 a substitute for signed firmware or a trusted release source.
+
+## Serial logging
+
+Use `idf.py -p COM3 monitor` (replace `COM3` with the controller's port).
+The `rgbw-controller` tag logs the current firmware version at startup.
+The `zigbee-ota` tag logs image offers, download progress at roughly 10%
+intervals, validation, aborts, and errors. The `ota-boot` tag logs first-boot
+confirmation or rollback. Logs report received OTA-file bytes, including its
+header, rather than only firmware payload bytes.
 
 ## Rollback behavior
 

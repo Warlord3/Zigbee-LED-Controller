@@ -8,6 +8,7 @@
 #include "rgbw_color_math.hpp"
 #include "rgbw_led.hpp"
 #include "rgbw_pwm_math.hpp"
+#include "zigbee_firmware_version.hpp"
 
 struct EventRecord {
     uint8_t button;
@@ -201,12 +202,23 @@ static void testOtaImageRejectsInvalidData()
     assert(!truncated.complete());
 }
 
+static void testZigbeeFirmwareVersion()
+{
+    const auto zero = zigbeeFirmwareVersion(0);
+    assert(zero[0] == 1 && zero[1] == '0');
+    const auto version = zigbeeFirmwareVersion(12345);
+    assert(version[0] == 5 && std::memcmp(version.data() + 1, "12345", 5) == 0);
+    const auto maximum = zigbeeFirmwareVersion(UINT32_MAX);
+    assert(maximum[0] == 10 && std::memcmp(maximum.data() + 1, "4294967295", 10) == 0);
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && std::strcmp(argv[1], "--ota") == 0)
     {
         testOtaImageFragments();
         testOtaImageRejectsInvalidData();
+        testZigbeeFirmwareVersion();
         return 0;
     }
     testLedStateChangesOnlyAfterSuccessfulEncode();
@@ -217,5 +229,6 @@ int main(int argc, char **argv)
     testSecondLongPressKeepsFirstSingleEvent();
     testOtaImageFragments();
     testOtaImageRejectsInvalidData();
+    testZigbeeFirmwareVersion();
     return 0;
 }

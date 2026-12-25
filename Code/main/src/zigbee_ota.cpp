@@ -18,6 +18,9 @@ namespace
     bool checked = false;
     bool applied = false;
     uint32_t target_version = 0;
+    uint32_t total_size = 0;
+    uint32_t received_size = 0;
+    unsigned last_progress = 0;
 
     void abortTransfer()
     {
@@ -34,14 +37,30 @@ namespace
 
     esp_err_t start(const ezb_zcl_ota_upgrade_client_progress_start_t &start)
     {
+        ESP_LOGI(kTag, "OTA offered: manufacturer=0x%04x image=0x%04x version=%lu size=%lu bytes; current version=%lu",
+                 static_cast<unsigned>(start.manuf_code), static_cast<unsigned>(start.image_type),
+                 static_cast<unsigned long>(start.file_version), static_cast<unsigned long>(start.image_size),
+                 static_cast<unsigned long>(kOtaFileVersion));
         if (active || applied || start.manuf_code != kOtaManufacturer ||
             start.image_type != kOtaImageType || start.file_version <= kOtaFileVersion)
+        {
+            ESP_LOGE(kTag, "OTA rejected: transfer already active or image identity/version incompatible");
             return ESP_ERR_INVALID_STATE;
+        }
 
         partition = esp_ota_get_next_update_partition(nullptr);
-        if (partition == nullptr || start.image_size <= OtaImage::kPrefixSize ||
-            start.image_size - OtaImage::kPrefixSize > partition->size)
+        if (partition == nullptr)
+        {
+            ESP_LOGE(kTag, "OTA rejected: no update partition available");
             return ESP_ERR_INVALID_SIZE;
+        }
+        if (start.image_size <= OtaImage::kPrefixSize ||
+            start.image_size - OtaImage::kPrefixSize > partition->size)
+        {
+            ESP_LOGE(kTag, "OTA rejected: image size %lu does not fit partition size %lu",
+                     static_cast<unsigned long>(start.image_size), static_cast<unsigned long>(partition->size));
+            return ESP_ERR_INVALID_SIZE;
+        }
 
         image.emplace(start.manuf_code, start.image_type, start.file_version,
                       start.image_size, partition->size);
@@ -54,7 +73,11 @@ namespace
         active = true;
         checked = false;
         target_version = start.file_version;
-        ESP_LOGI(kTag, "Receiving firmware version %lu", static_cast<unsigned long>(start.file_version));
+        total_size = start.image_size;
+        received_size = 0;
+        last_progress = 0;
+        ESP_LOGI(kTag, "OTA download started: version=%lu, partition capacity=%lu bytes",
+                 static_cast<unsigned long>(target_version), static_cast<unsigned long>(partition->size));
         return ESP_OK;
     }
 
@@ -65,8 +88,38 @@ namespace
         const uint8_t *payload = nullptr;
         size_t length = 0;
         if (!image->consume(block.file_offset, block.block, block.block_size, payload, length))
+        {
+            ESP_LOGE(kTag, "OTA block rejected: offset=%lu size=%u expected offset=%lu",
+                     static_cast<unsigned long>(block.file_offset), static_cast<unsigned>(block.block_size),
+                     static_cast<unsigned long>(received_size));
             return ESP_ERR_INVALID_RESPONSE;
-        return length == 0 ? ESP_OK : esp_ota_write(handle, payload, length);
+        }
+        const esp_err_t err = length == 0 ? ESP_OK : esp_ota_write(handle, payload, length);
+        if (err != ESP_OK)
+            return err;
+        received_size += block.block_size;
+        const unsigned progress = static_cast<unsigned>((static_cast<uint64_t>(received_size) * 100) / total_size);
+        if (progress / 10 > last_progress / 10)
+        {
+            ESP_LOGI(kTag, "OTA download: %u%% (%lu/%lu bytes)", progress,
+                     static_cast<unsigned long>(received_size), static_cast<unsigned long>(total_size));
+            last_progress = progress;
+        }
+        return ESP_OK;
+    }
+
+    const char *phaseName(ezb_zcl_ota_upgrade_progress_t phase)
+    {
+        switch (phase)
+        {
+        case EZB_ZCL_OTA_UPGRADE_PROGRESS_START: return "start";
+        case EZB_ZCL_OTA_UPGRADE_PROGRESS_RECEIVING: return "receive";
+        case EZB_ZCL_OTA_UPGRADE_PROGRESS_CHECK: return "check";
+        case EZB_ZCL_OTA_UPGRADE_PROGRESS_APPLY: return "apply";
+        case EZB_ZCL_OTA_UPGRADE_PROGRESS_FINISH: return "finish";
+        case EZB_ZCL_OTA_UPGRADE_PROGRESS_ABORT: return "abort";
+        default: return "unknown";
+        }
     }
 }
 
@@ -87,6 +140,13 @@ esp_err_t zigbee_ota_add_cluster(ezb_af_ep_desc_t endpoint)
 
 void zigbee_ota_handle_query(ezb_zcl_ota_upgrade_query_next_image_rsp_message_t *message)
 {
+    const auto &image_info = message->in.image;
+    if (image_info.status == EZB_ZCL_OTA_UPGRADE_STATUS_CODE_SUCCESS)
+        ESP_LOGI(kTag, "OTA query: image available manufacturer=0x%04x image=0x%04x version=%lu size=%lu bytes",
+                 static_cast<unsigned>(image_info.manuf_code), static_cast<unsigned>(image_info.image_type),
+                 static_cast<unsigned long>(image_info.file_version), static_cast<unsigned long>(image_info.size));
+    else
+        ESP_LOGI(kTag, "OTA query response: status=0x%02x", static_cast<unsigned>(image_info.status));
     message->out.result = EZB_ZCL_STATUS_SUCCESS;
 }
 
@@ -108,7 +168,10 @@ void zigbee_ota_handle_progress(ezb_zcl_ota_upgrade_client_progress_message_t *m
             message->in.check.file_version != target_version)
             err = ESP_ERR_INVALID_SIZE;
         else
+        {
             checked = true;
+            ESP_LOGI(kTag, "OTA download complete; image header and transfer size verified");
+        }
         break;
     case EZB_ZCL_OTA_UPGRADE_PROGRESS_APPLY:
         if (!active || !checked ||
@@ -122,7 +185,10 @@ void zigbee_ota_handle_progress(ezb_zcl_ota_upgrade_client_progress_message_t *m
         err = esp_ota_end(handle);
         active = false;
         if (err == ESP_OK)
+        {
             applied = true;
+            ESP_LOGI(kTag, "OTA firmware image validated; awaiting finish");
+        }
         break;
     case EZB_ZCL_OTA_UPGRADE_PROGRESS_FINISH:
         if (!applied)
@@ -131,10 +197,15 @@ void zigbee_ota_handle_progress(ezb_zcl_ota_upgrade_client_progress_message_t *m
         {
             err = esp_ota_set_boot_partition(partition);
             if (err == ESP_OK)
+            {
+                ESP_LOGI(kTag, "OTA version %lu selected; restarting", static_cast<unsigned long>(target_version));
                 esp_restart();
+            }
         }
         break;
     case EZB_ZCL_OTA_UPGRADE_PROGRESS_ABORT:
+        ESP_LOGW(kTag, "OTA aborted at %lu/%lu bytes", static_cast<unsigned long>(received_size),
+                 static_cast<unsigned long>(total_size));
         abortTransfer();
         applied = false;
         break;
@@ -144,7 +215,7 @@ void zigbee_ota_handle_progress(ezb_zcl_ota_upgrade_client_progress_message_t *m
     }
     if (err != ESP_OK)
     {
-        ESP_LOGE(kTag, "OTA progress %d failed: %s", message->in.progress, esp_err_to_name(err));
+        ESP_LOGE(kTag, "OTA %s failed: %s", phaseName(message->in.progress), esp_err_to_name(err));
         abortTransfer();
         applied = false;
     }

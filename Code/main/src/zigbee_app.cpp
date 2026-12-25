@@ -14,6 +14,7 @@
 #include "esp_zigbee.h"
 #include "rgbw_color_math.hpp"
 #include "ota_boot_check.hpp"
+#include "zigbee_firmware_version.hpp"
 #include "zigbee_ota.hpp"
 #include "ezbee/zha.h"
 
@@ -73,6 +74,7 @@ namespace
     };
     constexpr uint8_t kSerialNumberLength = 12;
     uint8_t s_serial_number[kSerialNumberLength + 1] = {kSerialNumberLength};
+    constexpr auto kSoftwareBuildId = zigbeeFirmwareVersion(kOtaFileVersion);
     constexpr uint8_t kDefaultName[] = {
         15,
         'R',
@@ -885,6 +887,8 @@ namespace
         ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(zigbee_err), kTag, "Failed to add RGBW Controller serial number");
         zigbee_err = ezb_zcl_basic_cluster_desc_add_attr(basic_cluster, EZB_ZCL_ATTR_BASIC_PRODUCT_LABEL_ID, kDefaultName);
         ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(zigbee_err), kTag, "Failed to add RGBW Controller product label");
+        zigbee_err = ezb_zcl_basic_cluster_desc_add_attr(basic_cluster, EZB_ZCL_ATTR_BASIC_SW_BUILD_ID_ID, kSoftwareBuildId.data());
+        ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(zigbee_err), kTag, "Failed to add firmware version");
         zigbee_err = ezb_af_device_add_endpoint_desc(device, light_endpoint);
         ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(zigbee_err), kTag, "Failed to add light endpoint");
 

@@ -33,8 +33,7 @@ namespace
         const TickType_t timeout = pdMS_TO_TICKS(kTimeoutMs);
         const TickType_t started = xTaskGetTickCount();
         EventBits_t observed = 0;
-        while ((observed & (kLocalReady | kZigbeeReady)) != (kLocalReady | kZigbeeReady) &&
-               (observed & kFailed) == 0)
+        while ((observed & (kLocalReady | kZigbeeReady)) != (kLocalReady | kZigbeeReady) && (observed & kFailed) == 0)
         {
             const TickType_t elapsed = xTaskGetTickCount() - started;
             if (elapsed >= timeout)
@@ -42,8 +41,7 @@ namespace
             observed |= xEventGroupWaitBits(events, kAllEvents, pdTRUE, pdFALSE, timeout - elapsed);
         }
 
-        if ((observed & kFailed) != 0 ||
-            (observed & (kLocalReady | kZigbeeReady)) != (kLocalReady | kZigbeeReady))
+        if ((observed & kFailed) != 0 || (observed & (kLocalReady | kZigbeeReady)) != (kLocalReady | kZigbeeReady))
         {
             rollback();
         }

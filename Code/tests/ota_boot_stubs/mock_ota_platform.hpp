@@ -2,6 +2,10 @@
 
 #include <cstdint>
 #include <cstddef>
+#include <cstdarg>
+#include <cstdio>
+#include <string>
+#include <vector>
 
 using esp_err_t = int;
 constexpr esp_err_t ESP_OK = 0;
@@ -36,8 +40,19 @@ constexpr BaseType_t pdFALSE = 0;
 constexpr BaseType_t pdPASS = 1;
 #define pdMS_TO_TICKS(ms) (ms)
 #define CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE 1
-#define ESP_LOGE(...) ((void)0)
-#define ESP_LOGI(...) ((void)0)
+inline std::vector<std::string> test_logs;
+inline void testLog(const char *format, ...)
+{
+    char buffer[512];
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(buffer, sizeof(buffer), format, args);
+    va_end(args);
+    test_logs.emplace_back(buffer);
+}
+#define ESP_LOGE(tag, ...) testLog(__VA_ARGS__)
+#define ESP_LOGI(tag, ...) testLog(__VA_ARGS__)
+#define ESP_LOGW(tag, ...) testLog(__VA_ARGS__)
 
 const char *esp_err_to_name(esp_err_t err);
 const esp_partition_t *esp_ota_get_running_partition();
