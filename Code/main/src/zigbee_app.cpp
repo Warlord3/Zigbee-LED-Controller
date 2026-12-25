@@ -815,6 +815,7 @@ namespace
         ESP_RETURN_ON_FALSE(device != nullptr, ESP_ERR_NO_MEM, kTag, "Failed to create Zigbee device descriptor");
 
         ezb_zha_color_dimmable_light_config_t light_config = EZB_ZHA_COLOR_DIMMABLE_LIGHT_CONFIG();
+        light_config.basic_cfg.power_source = EZB_ZCL_BASIC_POWER_SOURCE_SINGLE_PHASE_MAINS;
         light_config.on_off_cfg.on_off = s_power_on;
         light_config.level_cfg.current_level = s_level;
         light_config.color_cfg.current_x = s_x;
