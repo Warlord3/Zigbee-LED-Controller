@@ -1,18 +1,19 @@
-#include "zigbee_app.hpp"
+#include "ZigbeeManager.h"
 
-#include <cmath>
 #include <cstdint>
 
+#include "LightingTask.h"
+#include "EffectsAttributeWriter.h"
+#include "StateStorage.h"
+#include "ZigbeeClusters.h"
 #include "esp_check.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "nvs.h"
 #include "nvs_flash.h"
 #include "esp_zigbee.h"
-#include "rgbw_color_math.hpp"
 #include "ota_boot_check.hpp"
 #include "zigbee_firmware_version.hpp"
 #include "zigbee_ota.hpp"
@@ -34,7 +35,6 @@ namespace
     constexpr uint16_t kMinColorTemperatureMireds = 153;
     constexpr uint16_t kMaxColorTemperatureMireds = 500;
     constexpr uint16_t kDefaultColorTemperatureMireds = 250;
-    constexpr char kStateNvsNamespace[] = "rgbw";
     constexpr char kPowerOnNvsKey[] = "power_on";
     constexpr char kStartupOnOffNvsKey[] = "startup_on_off";
     constexpr uint8_t kManufacturerName[] = {
@@ -97,7 +97,6 @@ namespace
     constexpr uint8_t kMinimumJoinLqi = 30;
     constexpr uint64_t kSteeringRetryDelayUs = 1000000;
 
-    RgbwLed *s_led = nullptr;
     bool s_power_on = false;
     uint8_t s_startup_on_off = EZB_ZCL_ON_OFF_START_UP_ON_OFF_SET_PREVIOUS_ON_OFF;
     bool s_use_hue_saturation = false;
@@ -109,59 +108,65 @@ namespace
     uint16_t s_x = kDefaultX;
     uint16_t s_y = kDefaultY;
     uint16_t s_color_temperature_mireds = kDefaultColorTemperatureMireds;
+    uint8_t s_effect = 0;
+    uint8_t s_effect_speed = 128;
+    uint8_t s_color_order = static_cast<uint8_t>(ColorOrder::Grbw);
+    uint32_t s_led_status = 0;
     ezb_zcl_cluster_desc_t s_color_control_cluster = nullptr;
+    EffectsAttributeWriter s_effects_writer(kLightEndpoint);
     esp_timer_handle_t s_steering_retry_timer = nullptr;
 
-    uint8_t clampByte(float value)
+    const char *effectName(uint8_t effect)
     {
-        if (value <= 0.0F)
+        switch (static_cast<LightingEffect>(effect))
         {
-            return 0;
+        case LightingEffect::Static: return "static";
+        case LightingEffect::Rainbow: return "rainbow";
+        case LightingEffect::Breathing: return "breathing";
+        case LightingEffect::Fire: return "fire";
         }
-        if (value >= 255.0F)
-        {
-            return UINT8_MAX;
-        }
-        return static_cast<uint8_t>(value + 0.5F);
+        return "unknown";
     }
 
-    float gammaCorrect(float value)
+    void updateLedStatus(void *context)
     {
-        if (value <= 0.0031308F)
-        {
-            return value * 12.92F;
-        }
-        return 1.055F * std::pow(value, 1.0F / 2.4F) - 0.055F;
+        s_led_status = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(context));
+        const ezb_zcl_status_t status = s_effects_writer.set(kLedStatusAttributeId, &s_led_status);
+        if (status != EZB_ZCL_STATUS_SUCCESS)
+            ESP_LOGE(kTag, "Failed to update LED status: ZCL status=0x%02x", static_cast<unsigned>(status));
+        else
+            ESP_LOGI(kTag, "Effects cluster LED status updated: 0x%08lx",
+                     static_cast<unsigned long>(s_led_status));
     }
 
-    RgbwColor xyToRgb(uint16_t x_value, uint16_t y_value)
+    esp_err_t lightingError(esp_err_t error)
     {
-        const float x = static_cast<float>(x_value) / UINT16_MAX;
-        const float y = static_cast<float>(y_value) / UINT16_MAX;
-        if (y <= 0.0F || x + y > 1.0F)
-        {
-            return {0, 0, 0, s_white};
-        }
+        const esp_err_t err = esp_zigbee_task_queue_post(
+            updateLedStatus, reinterpret_cast<void *>(static_cast<uintptr_t>(error)));
+        if (err != ESP_OK)
+            ESP_LOGE(kTag, "Failed to post LED status: %s", esp_err_to_name(err));
+        return err;
+    }
 
-        constexpr float luminance = 1.0F;
-        const float X = x * luminance / y;
-        const float Z = (1.0F - x - y) * luminance / y;
-        const float red = 3.2406F * X - 1.5372F * luminance - 0.4986F * Z;
-        const float green = -0.9689F * X + 1.8758F * luminance + 0.0415F * Z;
-        const float blue = 0.0557F * X - 0.2040F * luminance + 1.0570F * Z;
-        const float maximum = fmaxf(red, fmaxf(green, blue));
-        if (maximum <= 0.0F)
+    esp_err_t stopEffect()
+    {
+        if (s_effect == 0)
+            return ESP_OK;
+        uint8_t effect = 0;
+        const ezb_zcl_status_t status = s_effects_writer.set(kEffectAttributeId, &effect);
+        if (status != EZB_ZCL_STATUS_SUCCESS)
         {
-            return {0, 0, 0, s_white};
+            ESP_LOGE(kTag, "Failed to reset effect attribute: ZCL status=0x%02x", static_cast<unsigned>(status));
+            return ESP_FAIL;
         }
-
-        const float scale = 1.0F / maximum;
-        return {
-            clampByte(gammaCorrect(red * scale) * 255.0F),
-            clampByte(gammaCorrect(green * scale) * 255.0F),
-            clampByte(gammaCorrect(blue * scale) * 255.0F),
-            s_white,
-        };
+        ESP_LOGI(kTag, "Color change stopped effect %s (%u)",
+                 effectName(s_effect), static_cast<unsigned>(s_effect));
+        s_effect = effect;
+        const ezb_err_t report_err = s_effects_writer.reportEffect();
+        if (report_err != EZB_ERR_NONE)
+            ESP_LOGE(kTag, "Failed to report static effect: %s",
+                     esp_err_to_name(esp_zigbee_err_to_esp(report_err)));
+        return ESP_OK;
     }
 
     bool validXy(uint16_t x_value, uint16_t y_value)
@@ -191,73 +196,178 @@ namespace
         return ezb_zcl_attr_desc_set_value(attribute, value);
     }
 
-    esp_err_t applyColor(const RgbwColor &color)
-    {
-        if (s_led == nullptr)
-        {
-            return ESP_ERR_INVALID_STATE;
-        }
-        const uint16_t level = s_power_on ? s_level : 0;
-        const RgbwColor output{
-            static_cast<uint8_t>((static_cast<uint16_t>(color.red) * level) / kDefaultLevel),
-            static_cast<uint8_t>((static_cast<uint16_t>(color.green) * level) / kDefaultLevel),
-            static_cast<uint8_t>((static_cast<uint16_t>(color.blue) * level) / kDefaultLevel),
-            static_cast<uint8_t>((static_cast<uint16_t>(s_white) * level) / kDefaultLevel),
-        };
-        return s_led->setColor(output);
-    }
-
     esp_err_t applyCurrentColor()
     {
-        if (s_use_color_temperature)
-        {
-            return applyColor(rgbwColorFromMireds(s_color_temperature_mireds, s_white));
-        }
-        return applyColor(s_use_hue_saturation
-                              ? rgbwColorFromHueSaturation(s_hue, s_saturation, s_white)
-                              : xyToRgb(s_x, s_y));
+        LightingState state{};
+        state.on = s_power_on;
+        state.level = s_level;
+        state.white = s_white;
+        state.hue = s_hue;
+        state.saturation = s_saturation;
+        state.x = s_x;
+        state.y = s_y;
+        state.temperature = s_color_temperature_mireds;
+        state.color_mode = s_use_color_temperature ? LightingColorMode::Temperature
+                           : s_use_hue_saturation ? LightingColorMode::HueSaturation
+                                                  : LightingColorMode::Xy;
+        state.effect = static_cast<LightingEffect>(s_effect);
+        state.speed = s_effect_speed;
+        state.color_order = static_cast<ColorOrder>(s_color_order);
+        return lightingTaskSetState(state);
     }
 
-    esp_err_t loadNvsByte(const char *key, uint8_t *value)
+    ezb_zcl_status_t checkEffectValue(uint16_t attribute, uint8_t endpoint, void *value)
     {
-        nvs_handle_t handle;
-        esp_err_t err = nvs_open(kStateNvsNamespace, NVS_READONLY, &handle);
-        if (err == ESP_ERR_NVS_NOT_FOUND)
+        if (endpoint != kLightEndpoint || value == nullptr)
         {
-            return ESP_OK;
+            ESP_LOGW(kTag, "Effects write rejected: endpoint=%u attribute=0x%04x value=%s",
+                     static_cast<unsigned>(endpoint), static_cast<unsigned>(attribute),
+                     value == nullptr ? "null" : "present");
+            return EZB_ZCL_STATUS_INVALID_VALUE;
         }
-        if (err != ESP_OK)
+        const uint8_t requested = *static_cast<const uint8_t *>(value);
+        if (attribute == kEffectAttributeId)
         {
-            return err;
+            if (requested <= static_cast<uint8_t>(LightingEffect::Fire))
+                return EZB_ZCL_STATUS_SUCCESS;
+            ESP_LOGW(kTag, "Effects write rejected: invalid effect=%u", static_cast<unsigned>(requested));
+            return EZB_ZCL_STATUS_INVALID_VALUE;
         }
-
-        err = nvs_get_u8(handle, key, value);
-        nvs_close(handle);
-        return err;
+        if (attribute == kEffectSpeedAttributeId)
+        {
+            if (requested != 0)
+                return EZB_ZCL_STATUS_SUCCESS;
+            ESP_LOGW(kTag, "Effects write rejected: invalid speed=%u", static_cast<unsigned>(requested));
+            return EZB_ZCL_STATUS_INVALID_VALUE;
+        }
+        ESP_LOGW(kTag, "Effects write rejected: unsupported attribute=0x%04x",
+                 static_cast<unsigned>(attribute));
+        return EZB_ZCL_STATUS_UNSUP_ATTRIB;
     }
 
-    esp_err_t saveNvsByte(const char *key, uint8_t value)
+    void effectAttributeWritten(uint8_t endpoint, uint16_t attribute, void *value, uint16_t manufacturer_code)
     {
-        nvs_handle_t handle;
-        esp_err_t err = nvs_open(kStateNvsNamespace, NVS_READWRITE, &handle);
+        if (endpoint != kLightEndpoint || value == nullptr)
+        {
+            ESP_LOGE(kTag, "Invalid effects attribute notification");
+            return;
+        }
+        if (s_effects_writer.isUpdating())
+        {
+            ESP_LOGD(kTag, "Effects cluster internal update: attribute=0x%04x",
+                     static_cast<unsigned>(attribute));
+            return;
+        }
+        if (attribute == kEffectAttributeId)
+        {
+            const uint8_t previous = s_effect;
+            s_effect = *static_cast<const uint8_t *>(value);
+            ESP_LOGI(kTag, "Effects cluster endpoint=%u effect=%s (%u), previous=%s (%u), manufacturer=0x%04x",
+                     static_cast<unsigned>(endpoint), effectName(s_effect), static_cast<unsigned>(s_effect),
+                     effectName(previous), static_cast<unsigned>(previous), static_cast<unsigned>(manufacturer_code));
+        }
+        else if (attribute == kEffectSpeedAttributeId)
+        {
+            const uint8_t previous = s_effect_speed;
+            s_effect_speed = *static_cast<const uint8_t *>(value);
+            ESP_LOGI(kTag, "Effects cluster endpoint=%u speed=%u, previous=%u, manufacturer=0x%04x",
+                     static_cast<unsigned>(endpoint), static_cast<unsigned>(s_effect_speed),
+                     static_cast<unsigned>(previous), static_cast<unsigned>(manufacturer_code));
+        }
+        else
+        {
+            ESP_LOGE(kTag, "Unexpected effects attribute 0x%04x", attribute);
+            return;
+        }
+        const esp_err_t err = applyCurrentColor();
         if (err != ESP_OK)
-        {
-            return err;
-        }
+            ESP_LOGE(kTag, "Failed to queue effects change: %s", esp_err_to_name(err));
+        else
+            ESP_LOGD(kTag, "Effects state queued: effect=%s (%u) speed=%u",
+                     effectName(s_effect), static_cast<unsigned>(s_effect), static_cast<unsigned>(s_effect_speed));
+    }
 
-        err = nvs_set_u8(handle, key, value);
-        if (err == ESP_OK)
+    void effectsClusterInit(uint8_t endpoint)
+    {
+        ezb_zcl_custom_cluster_handlers_t handlers{};
+        handlers.cluster_id = kEffectsClusterId;
+        handlers.cluster_role = EZB_ZCL_CLUSTER_SERVER;
+        handlers.check_value_cb = checkEffectValue;
+        handlers.write_attr_cb = effectAttributeWritten;
+        ESP_ERROR_CHECK(esp_zigbee_err_to_esp(ezb_zcl_custom_cluster_handlers_register(&handlers)));
+        ESP_LOGI(kTag, "Effects cluster 0x%04x initialized on endpoint %u: effect=%s (%u), speed=%u",
+                 static_cast<unsigned>(kEffectsClusterId), static_cast<unsigned>(endpoint),
+                 effectName(s_effect), static_cast<unsigned>(s_effect), static_cast<unsigned>(s_effect_speed));
+    }
+
+    ezb_zcl_status_t checkColorOrderValue(uint16_t attribute, uint8_t endpoint, void *value)
+    {
+        if (endpoint != kLightEndpoint || value == nullptr)
+            return EZB_ZCL_STATUS_INVALID_VALUE;
+        if (attribute != kColorOrderAttributeId)
+            return EZB_ZCL_STATUS_UNSUP_ATTRIB;
+        const uint8_t order = *static_cast<const uint8_t *>(value);
+        if (!validColorOrder(order))
         {
-            err = nvs_commit(handle);
+            ESP_LOGW(kTag, "Invalid color order: %u", static_cast<unsigned>(order));
+            return EZB_ZCL_STATUS_INVALID_VALUE;
         }
-        nvs_close(handle);
-        return err;
+        if (order != s_color_order)
+        {
+            const esp_err_t err = saveColorOrder(order);
+            if (err != ESP_OK)
+            {
+                ESP_LOGE(kTag, "Failed to save color order: %s", esp_err_to_name(err));
+                return EZB_ZCL_STATUS_FAIL;
+            }
+        }
+        return EZB_ZCL_STATUS_SUCCESS;
+    }
+
+    void colorOrderAttributeWritten(uint8_t endpoint, uint16_t attribute, void *value, uint16_t)
+    {
+        if (endpoint != kLightEndpoint || attribute != kColorOrderAttributeId || value == nullptr)
+        {
+            ESP_LOGE(kTag, "Invalid color-order attribute notification");
+            return;
+        }
+        const uint8_t order = *static_cast<const uint8_t *>(value);
+        if (!validColorOrder(order))
+        {
+            ESP_LOGE(kTag, "Invalid color-order notification: %u", static_cast<unsigned>(order));
+            return;
+        }
+        s_color_order = order;
+        ESP_LOGI(kTag, "Color order set to %s", order == static_cast<uint8_t>(ColorOrder::Grbw) ? "GRBW" : "RGBW");
+        const esp_err_t err = applyCurrentColor();
+        if (err != ESP_OK)
+            ESP_LOGE(kTag, "Failed to queue color-order change: %s", esp_err_to_name(err));
+    }
+
+    void colorOrderClusterInit(uint8_t endpoint)
+    {
+        ezb_zcl_custom_cluster_handlers_t handlers{};
+        handlers.cluster_id = kColorOrderClusterId;
+        handlers.cluster_role = EZB_ZCL_CLUSTER_SERVER;
+        handlers.check_value_cb = checkColorOrderValue;
+        handlers.write_attr_cb = colorOrderAttributeWritten;
+        ESP_ERROR_CHECK(esp_zigbee_err_to_esp(ezb_zcl_custom_cluster_handlers_register(&handlers)));
+        ESP_LOGI(kTag, "Color-order cluster 0x%04x initialized on endpoint %u",
+                 static_cast<unsigned>(kColorOrderClusterId), static_cast<unsigned>(endpoint));
     }
 
     esp_err_t loadStartupState()
     {
+        esp_err_t err = loadColorOrder(&s_color_order);
+        if (err != ESP_OK)
+        {
+            ESP_LOGE(kTag, "Failed to load color order: %s", esp_err_to_name(err));
+            return err;
+        }
+        ESP_LOGI(kTag, "Restored color order: %s",
+                 s_color_order == static_cast<uint8_t>(ColorOrder::Grbw) ? "GRBW" : "RGBW");
         uint8_t stored_power = 0;
-        esp_err_t err = loadNvsByte(kPowerOnNvsKey, &stored_power);
+        err = loadNvsByte(kPowerOnNvsKey, &stored_power);
         if (err == ESP_OK)
         {
             if (stored_power > 1)
@@ -338,6 +448,7 @@ namespace
         }
 
         bool changed = false;
+        bool color_changed = false;
         if (message->info.dst_ep == kLightEndpoint)
         {
             if (message->info.cluster_id == EZB_ZCL_CLUSTER_ID_ON_OFF &&
@@ -449,6 +560,7 @@ namespace
                         return;
                     }
                     s_x = next_x;
+                    color_changed = true;
                     s_use_hue_saturation = false;
                     s_use_color_temperature = false;
                     ESP_LOGD(kTag, "Zigbee current-X value=%u", static_cast<unsigned>(s_x));
@@ -474,6 +586,7 @@ namespace
                         return;
                     }
                     s_y = next_y;
+                    color_changed = true;
                     s_use_hue_saturation = false;
                     s_use_color_temperature = false;
                     ESP_LOGD(kTag, "Zigbee current-Y value=%u", static_cast<unsigned>(s_y));
@@ -499,6 +612,7 @@ namespace
                         return;
                     }
                     s_hue = next_hue;
+                    color_changed = true;
                     s_use_hue_saturation = true;
                     s_use_color_temperature = false;
                     ESP_LOGD(kTag, "Zigbee hue value=%u", static_cast<unsigned>(s_hue));
@@ -524,6 +638,7 @@ namespace
                         return;
                     }
                     s_saturation = next_saturation;
+                    color_changed = true;
                     s_use_hue_saturation = true;
                     s_use_color_temperature = false;
                     ESP_LOGD(kTag, "Zigbee saturation value=%u",
@@ -551,6 +666,7 @@ namespace
                         return;
                     }
                     s_color_temperature_mireds = next_mireds;
+                    color_changed = true;
                     s_use_hue_saturation = false;
                     s_use_color_temperature = true;
                     ESP_LOGD(kTag, "Zigbee color temperature value=%u mireds",
@@ -572,13 +688,15 @@ namespace
                 return;
             }
             s_white = *static_cast<const uint8_t *>(attribute.data.value);
+            color_changed = true;
             ESP_LOGD(kTag, "Zigbee white value=%u", static_cast<unsigned>(s_white));
             changed = true;
         }
-
         if (changed)
         {
-            const esp_err_t err = applyCurrentColor();
+            esp_err_t err = color_changed ? stopEffect() : ESP_OK;
+            if (err == ESP_OK)
+                err = applyCurrentColor();
             if (err != ESP_OK)
             {
                 ESP_LOGE(kTag, "Failed to apply Zigbee color change: %s", esp_err_to_name(err));
@@ -586,38 +704,6 @@ namespace
             }
         }
 
-        if (s_led != nullptr)
-        {
-            const RgbwColor &output = s_led->color();
-            ESP_LOGD(kTag,
-                     "Zigbee state: power=%u level=%u white=%u hue=%u saturation=%u x=%u y=%u "
-                     "rgbw=(%u,%u,%u,%u) result=%u",
-                     s_power_on ? 1U : 0U,
-                     static_cast<unsigned>(s_level),
-                     static_cast<unsigned>(s_white),
-                     static_cast<unsigned>(s_hue),
-                     static_cast<unsigned>(s_saturation),
-                     static_cast<unsigned>(s_x),
-                     static_cast<unsigned>(s_y),
-                     static_cast<unsigned>(output.red),
-                     static_cast<unsigned>(output.green),
-                     static_cast<unsigned>(output.blue),
-                     static_cast<unsigned>(output.white),
-                     static_cast<unsigned>(message->out.result));
-        }
-        else
-        {
-            ESP_LOGD(kTag,
-                     "Zigbee state: power=%u level=%u white=%u hue=%u saturation=%u x=%u y=%u result=%u",
-                     s_power_on ? 1U : 0U,
-                     static_cast<unsigned>(s_level),
-                     static_cast<unsigned>(s_white),
-                     static_cast<unsigned>(s_hue),
-                     static_cast<unsigned>(s_saturation),
-                     static_cast<unsigned>(s_x),
-                     static_cast<unsigned>(s_y),
-                     static_cast<unsigned>(message->out.result));
-        }
     }
 
     void handleColorModeChange(ezb_zcl_color_control_color_mode_change_message_t *message)
@@ -741,7 +827,9 @@ namespace
             return;
         }
 
-        const esp_err_t err = applyCurrentColor();
+        esp_err_t err = stopEffect();
+        if (err == ESP_OK)
+            err = applyCurrentColor();
         if (err != ESP_OK)
         {
             ESP_LOGE(kTag, "Failed to apply Zigbee color mode change: %s", esp_err_to_name(err));
@@ -831,6 +919,34 @@ namespace
         ESP_RETURN_ON_FALSE(light_endpoint != nullptr, ESP_ERR_NO_MEM, kTag, "Failed to create light endpoint");
         ESP_RETURN_ON_ERROR(zigbee_ota_add_cluster(light_endpoint), kTag, "Failed to add OTA client");
         ezb_err_t zigbee_err;
+        const ezb_zcl_custom_cluster_config_t effects_config{kEffectsClusterId, effectsClusterInit, nullptr};
+        ezb_zcl_cluster_desc_t effects_cluster =
+            ezb_zcl_custom_create_cluster_desc(&effects_config, EZB_ZCL_CLUSTER_SERVER);
+        ESP_RETURN_ON_FALSE(effects_cluster != nullptr, ESP_ERR_NO_MEM, kTag, "Failed to create effects cluster");
+        zigbee_err = ezb_zcl_custom_cluster_desc_add_attr(
+            effects_cluster, kEffectAttributeId, EZB_ZCL_ATTR_TYPE_UINT8,
+            EZB_ZCL_ATTR_ACCESS_READ_WRITE | EZB_ZCL_ATTR_ACCESS_REPORTING, &s_effect);
+        ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(zigbee_err), kTag, "Failed to add effect attribute");
+        zigbee_err = ezb_zcl_custom_cluster_desc_add_attr(
+            effects_cluster, kEffectSpeedAttributeId, EZB_ZCL_ATTR_TYPE_UINT8,
+            EZB_ZCL_ATTR_ACCESS_READ_WRITE | EZB_ZCL_ATTR_ACCESS_REPORTING, &s_effect_speed);
+        ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(zigbee_err), kTag, "Failed to add effect speed attribute");
+        zigbee_err = ezb_zcl_custom_cluster_desc_add_attr(
+            effects_cluster, kLedStatusAttributeId, EZB_ZCL_ATTR_TYPE_UINT32,
+            EZB_ZCL_ATTR_ACCESS_READ_ONLY | EZB_ZCL_ATTR_ACCESS_REPORTING, &s_led_status);
+        ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(zigbee_err), kTag, "Failed to add LED status attribute");
+        zigbee_err = ezb_af_endpoint_add_cluster_desc(light_endpoint, effects_cluster);
+        ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(zigbee_err), kTag, "Failed to add effects cluster");
+        const ezb_zcl_custom_cluster_config_t order_config{kColorOrderClusterId, colorOrderClusterInit, nullptr};
+        ezb_zcl_cluster_desc_t order_cluster =
+            ezb_zcl_custom_create_cluster_desc(&order_config, EZB_ZCL_CLUSTER_SERVER);
+        ESP_RETURN_ON_FALSE(order_cluster != nullptr, ESP_ERR_NO_MEM, kTag, "Failed to create color-order cluster");
+        zigbee_err = ezb_zcl_custom_cluster_desc_add_attr(
+            order_cluster, kColorOrderAttributeId, EZB_ZCL_ATTR_TYPE_UINT8,
+            EZB_ZCL_ATTR_ACCESS_READ_WRITE | EZB_ZCL_ATTR_ACCESS_REPORTING, &s_color_order);
+        ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(zigbee_err), kTag, "Failed to add color-order attribute");
+        zigbee_err = ezb_af_endpoint_add_cluster_desc(light_endpoint, order_cluster);
+        ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(zigbee_err), kTag, "Failed to add color-order cluster");
         ezb_zcl_cluster_desc_t on_off_cluster =
             ezb_af_endpoint_get_cluster_desc(light_endpoint, EZB_ZCL_CLUSTER_ID_ON_OFF, EZB_ZCL_CLUSTER_SERVER);
         ESP_RETURN_ON_FALSE(on_off_cluster != nullptr, ESP_ERR_INVALID_STATE, kTag,
@@ -1030,9 +1146,8 @@ namespace
 
 } // namespace
 
-esp_err_t zigbee_app_start(RgbwLed &led)
+esp_err_t zigbee_app_start()
 {
-    s_led = &led;
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND)
     {
@@ -1043,6 +1158,7 @@ esp_err_t zigbee_app_start(RgbwLed &led)
     }
     ESP_RETURN_ON_ERROR(err, kTag, "Failed to initialize NVS");
 
+    ESP_RETURN_ON_ERROR(lightingTaskStart(lightingError), kTag, "Failed to start lighting task");
     ESP_RETURN_ON_ERROR(loadStartupState(), kTag, "Failed to restore Zigbee startup state");
     ESP_RETURN_ON_ERROR(applyCurrentColor(), kTag, "Failed to apply restored Zigbee power state");
 

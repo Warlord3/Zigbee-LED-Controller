@@ -1,0 +1,84 @@
+#include "LightingEngine.h"
+
+#include <cmath>
+
+#include "rgbw_color_math.hpp"
+
+namespace
+{
+float gammaCorrect(float value)
+{
+    return value <= 0.0031308F ? value * 12.92F : 1.055F * std::pow(value, 1.0F / 2.4F) - 0.055F;
+}
+
+RgbwColor xyToRgb(const LightingState &state)
+{
+    const float x = static_cast<float>(state.x) / UINT16_MAX;
+    const float y = static_cast<float>(state.y) / UINT16_MAX;
+    if (y <= 0.0F || x + y > 1.0F)
+        return {0, 0, 0, state.white};
+
+    const float X = x / y;
+    const float Z = (1.0F - x - y) / y;
+    const float red = 3.2406F * X - 1.5372F - 0.4986F * Z;
+    const float green = -0.9689F * X + 1.8758F + 0.0415F * Z;
+    const float blue = 0.0557F * X - 0.2040F + 1.0570F * Z;
+    const float maximum = fmaxf(red, fmaxf(green, blue));
+    if (maximum <= 0.0F)
+        return {0, 0, 0, state.white};
+    const float factor = 1.0F / maximum;
+    return {rgbwColorComponent(gammaCorrect(red * factor) * 255.0F),
+            rgbwColorComponent(gammaCorrect(green * factor) * 255.0F),
+            rgbwColorComponent(gammaCorrect(blue * factor) * 255.0F), state.white};
+}
+
+uint8_t scale(uint8_t value, uint16_t factor)
+{
+    return static_cast<uint8_t>((static_cast<uint16_t>(value) * factor) / 254U);
+}
+}
+
+RgbwColor lightingRender(const LightingState &state, uint32_t elapsed_ms)
+{
+    RgbwColor color{};
+    switch (state.color_mode)
+    {
+    case LightingColorMode::Xy:
+        color = xyToRgb(state);
+        break;
+    case LightingColorMode::HueSaturation:
+        color = rgbwColorFromHueSaturation(state.hue, state.saturation, state.white);
+        break;
+    case LightingColorMode::Temperature:
+        color = rgbwColorFromMireds(state.temperature, state.white);
+        break;
+    }
+
+    // Speed 1..255 maps to a cycle from approximately 10 seconds to 1 second.
+    const uint32_t period = 10000U - (static_cast<uint32_t>(state.speed - 1U) * 9000U / 254U);
+    const uint32_t phase = elapsed_ms % period;
+    if (state.effect == LightingEffect::Rainbow)
+    {
+        color = rgbwColorFromHueSaturation(static_cast<uint8_t>(phase * 254U / period), 254, state.white);
+    }
+    else if (state.effect == LightingEffect::Breathing)
+    {
+        const uint32_t half = period / 2U;
+        const uint16_t factor = static_cast<uint16_t>((phase <= half ? phase : period - phase) * 254U / half);
+        color = {scale(color.red, factor), scale(color.green, factor),
+                 scale(color.blue, factor), scale(color.white, factor)};
+    }
+    else if (state.effect == LightingEffect::Fire)
+    {
+        uint32_t sample = elapsed_ms / (period / 40U);
+        sample ^= sample << 13;
+        sample ^= sample >> 17;
+        sample ^= sample << 5;
+        const uint8_t flicker = static_cast<uint8_t>(160U + sample % 95U);
+        color = {flicker, static_cast<uint8_t>(flicker / 3U), 0, 0};
+    }
+
+    const uint16_t level = state.on ? state.level : 0;
+    return {scale(color.red, level), scale(color.green, level),
+            scale(color.blue, level), scale(color.white, level)};
+}
