@@ -54,6 +54,34 @@ and keeps the white channel; breathing scales the current color and white
 channel; fire produces a flickering orange with the white channel off. Speed
 controls animation timing; higher is faster.
 
+## Scenes
+
+Endpoint 10 supports Zigbee scene store and recall. Store the current state with
+Zigbee2MQTT's `scene_store`: power, brightness, color mode and values, effect,
+and effect speed are saved in the device's scene table. Scene settings survive
+reboots. Color order and the white LED temperature preset remain device settings
+and are not part of a scene. A standard `scene_add` may omit attributes; omitted
+attributes remain unchanged. When a standard scene specifies a color without an
+effect, it stops the current effect. Zigbee2MQTT converts `scene_add` color
+temperatures to XY, so use `scene_store` to retain the dedicated white channel's
+temperature mode.
+
+The SDK stores a zero transition time for `scene_store`, even if the scene was
+previously created with a transition. To recall a stored effect scene with a
+transition, publish for example
+`{"scene_recall_with_transition":{"ID":1,"transition":2}}` to the device's
+`set` topic. The transition is in seconds (0-6553.4, rounded to 0.1 seconds).
+An optional `group_id` addresses a group scene on one device. The device blends
+its RGBW output during the transition; other lighting commands interrupt it.
+Standard `scene_add` scenes use their configured transition on normal recall.
+This custom recall does not update Zigbee2MQTT's cached scene state; attribute
+reports update the device state.
+
+The stored effect uses a custom scene extension. Zigbee2MQTT versions that
+cannot decode custom scene extensions may fail to view or rename these scenes;
+normal store and recall do not require viewing the extension. Test the chosen
+Zigbee2MQTT version and physical device, including group recall and reboot.
+
 Serial logs under `zigbee-rgbw` show effects-cluster initialization, effect
 and speed writes, rejected values, effect cancellation, and LED status updates.
 The `lighting` tag logs task startup, applied effect or speed changes, driver

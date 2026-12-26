@@ -11,6 +11,7 @@ public:
 
     ezb_zcl_status_t set(uint16_t attribute, void *value);
     ezb_err_t reportEffect();
+    ezb_err_t report(uint16_t attribute);
     bool isUpdating() const { return updating_; }
 
 private:

@@ -5,6 +5,16 @@
 
 int main()
 {
+    const RgbwColor start{0, 100, 200, 255};
+    const RgbwColor end{200, 0, 100, 0};
+    RgbwColor blended = lightingBlend(start, end, 0, 1000);
+    assert(blended.red == 0 && blended.green == 100 && blended.blue == 200 && blended.white == 255);
+    blended = lightingBlend(start, end, 500, 1000);
+    assert(blended.red == 100 && blended.green == 50 && blended.blue == 150 && blended.white == 127);
+    blended = lightingBlend(start, end, 1000, 1000);
+    assert(blended.red == 200 && blended.green == 0 && blended.blue == 100 && blended.white == 0);
+    blended = lightingBlend(start, end, 0, 0);
+    assert(blended.red == 200 && blended.green == 0 && blended.blue == 100 && blended.white == 0);
     const RgbwColor logical{10, 20, 30, 40};
     RgbwColor output = colorForOutput(logical, ColorOrder::Rgbw);
     assert(output.red == 10 && output.green == 20 && output.blue == 30 && output.white == 40);

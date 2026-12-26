@@ -4,6 +4,7 @@
 
 #include "LightingTask.h"
 #include "EffectsAttributeWriter.h"
+#include "SceneCodec.h"
 #include "StateStorage.h"
 #include "ZigbeeClusters.h"
 #include "rgbw_color_math.hpp"
@@ -112,6 +113,8 @@ namespace
     ezb_zcl_cluster_desc_t s_color_control_cluster = nullptr;
     EffectsAttributeWriter s_effects_writer(kLightEndpoint);
     esp_timer_handle_t s_steering_retry_timer = nullptr;
+    bool s_scene_update = false;
+    const LightingState *s_scene_target = nullptr;
 
     const char *effectName(uint8_t effect)
     {
@@ -211,7 +214,7 @@ namespace
         return ezb_zcl_attr_desc_set_value(attribute, value);
     }
 
-    esp_err_t applyCurrentColor()
+    LightingState currentLightingState()
     {
         LightingState state{};
         state.on = s_power_on;
@@ -228,7 +231,12 @@ namespace
         state.effect = static_cast<LightingEffect>(s_effect);
         state.speed = s_effect_speed;
         state.color_order = static_cast<ColorOrder>(s_color_order);
-        return lightingTaskSetState(state);
+        return state;
+    }
+
+    esp_err_t applyCurrentColor()
+    {
+        return lightingTaskSetState(currentLightingState());
     }
 
     ezb_zcl_status_t checkEffectValue(uint16_t attribute, uint8_t endpoint, void *value)
@@ -477,6 +485,8 @@ namespace
         }
 
         message->out.result = EZB_ZCL_STATUS_SUCCESS;
+        if (s_scene_update)
+            return;
         ESP_LOGD(kTag,
                  "Zigbee attribute message: endpoint=%u cluster=0x%04x attribute=0x%04x type=%u status=%u",
                  static_cast<unsigned>(message->info.dst_ep),
@@ -752,6 +762,28 @@ namespace
         }
 
         message->out.result = EZB_ZCL_STATUS_SUCCESS;
+        if (s_scene_update)
+        {
+            message->out.color.mode = message->in.new_mode;
+            if (s_scene_target != nullptr)
+            {
+                if (message->in.new_mode == EZB_ZCL_COLOR_CONTROL_COLOR_MODE_CURRENT_HUE_AND_CURRENT_SATURATION)
+                {
+                    message->out.color.hue = s_scene_target->hue;
+                    message->out.color.saturation = s_scene_target->saturation;
+                }
+                else if (message->in.new_mode == EZB_ZCL_COLOR_CONTROL_COLOR_MODE_CURRENT_X_AND_CURRENT_Y)
+                {
+                    message->out.color.x = s_scene_target->x;
+                    message->out.color.y = s_scene_target->y;
+                }
+                else if (message->in.new_mode == EZB_ZCL_COLOR_CONTROL_COLOR_MODE_COLOR_TEMPERATURE_MIREDS)
+                {
+                    message->out.color.color_temperature = s_scene_target->temperature;
+                }
+            }
+            return;
+        }
         if (message->info.dst_ep != kLightEndpoint ||
             message->info.cluster_id != EZB_ZCL_CLUSTER_ID_COLOR_CONTROL)
         {
@@ -874,6 +906,178 @@ namespace
         }
     }
 
+    void handleStoreScene(ezb_zcl_scenes_store_scene_message_t *message)
+    {
+        if (message == nullptr)
+        {
+            ESP_LOGE(kTag, "Received an empty store scene message");
+            return;
+        }
+        if (message->info.status != EZB_ZCL_STATUS_SUCCESS || message->info.dst_ep != kLightEndpoint)
+        {
+            message->out.result = EZB_ZCL_STATUS_FAIL;
+            return;
+        }
+        const LightingState state = currentLightingState();
+        uint8_t on = state.on ? 1 : 0;
+        uint8_t level = state.level;
+        uint8_t color[4];
+        sceneWrite16(color, state.x);
+        sceneWrite16(color + 2, state.y);
+        uint8_t custom[12];
+        sceneEncodePrivate(state, custom);
+        ezb_zcl_scenes_extension_field_t effect_field{nullptr, kEffectsClusterId, sizeof(custom), custom};
+        ezb_zcl_scenes_extension_field_t color_field{&effect_field, EZB_ZCL_CLUSTER_ID_COLOR_CONTROL, sizeof(color), color};
+        ezb_zcl_scenes_extension_field_t level_field{&color_field, EZB_ZCL_CLUSTER_ID_LEVEL, sizeof(level), &level};
+        ezb_zcl_scenes_extension_field_t on_field{&level_field, EZB_ZCL_CLUSTER_ID_ON_OFF, sizeof(on), &on};
+        const ezb_err_t err = ezb_zcl_scenes_table_store(
+            kLightEndpoint, message->in.group_id, message->in.scene_id, 0, &on_field);
+        if (err != EZB_ERR_NONE)
+        {
+            message->out.result = err == EZB_ERR_NO_MEM ? EZB_ZCL_STATUS_INSUFFICIENT_SPACE : EZB_ZCL_STATUS_FAIL;
+            ESP_LOGE(kTag, "Failed to store scene: Zigbee error=%d", err);
+            return;
+        }
+        message->out.result = EZB_ZCL_STATUS_SUCCESS;
+        ESP_LOGI(kTag, "Stored scene=%u group=0x%04x effect=%u speed=%u",
+                 message->in.scene_id, message->in.group_id, static_cast<unsigned>(state.effect), state.speed);
+    }
+
+    bool setSceneAttribute(uint16_t cluster, uint16_t attribute, void *value)
+    {
+        const ezb_zcl_status_t status = ezb_zcl_set_attr_value(
+            kLightEndpoint, cluster, EZB_ZCL_CLUSTER_SERVER, attribute, EZB_ZCL_STD_MANUF_CODE, value, false);
+        if (status != EZB_ZCL_STATUS_SUCCESS)
+            ESP_LOGE(kTag, "Scene attribute update failed: cluster=0x%04x attribute=0x%04x status=0x%02x",
+                     cluster, attribute, static_cast<unsigned>(status));
+        return status == EZB_ZCL_STATUS_SUCCESS;
+    }
+
+    bool syncSceneAttributes(SceneChanges &changes)
+    {
+        LightingState &state = changes.state;
+        uint8_t mode = state.color_mode == LightingColorMode::Temperature
+                           ? EZB_ZCL_COLOR_CONTROL_COLOR_MODE_COLOR_TEMPERATURE_MIREDS
+                       : state.color_mode == LightingColorMode::HueSaturation
+                           ? EZB_ZCL_COLOR_CONTROL_COLOR_MODE_CURRENT_HUE_AND_CURRENT_SATURATION
+                           : EZB_ZCL_COLOR_CONTROL_COLOR_MODE_CURRENT_X_AND_CURRENT_Y;
+        uint8_t effect = static_cast<uint8_t>(state.effect);
+        s_scene_update = true;
+        s_scene_target = &state;
+        const bool ok =
+            (!changes.on || setSceneAttribute(EZB_ZCL_CLUSTER_ID_ON_OFF, EZB_ZCL_ATTR_ON_OFF_ON_OFF_ID, &state.on)) &&
+            (!changes.level || setSceneAttribute(EZB_ZCL_CLUSTER_ID_LEVEL, EZB_ZCL_ATTR_LEVEL_CURRENT_LEVEL_ID, &state.level)) &&
+            (!changes.color ||
+             (setSceneAttribute(EZB_ZCL_CLUSTER_ID_COLOR_CONTROL, EZB_ZCL_ATTR_COLOR_CONTROL_CURRENT_X_ID, &state.x) &&
+              setSceneAttribute(EZB_ZCL_CLUSTER_ID_COLOR_CONTROL, EZB_ZCL_ATTR_COLOR_CONTROL_CURRENT_Y_ID, &state.y) &&
+              setSceneAttribute(EZB_ZCL_CLUSTER_ID_COLOR_CONTROL, EZB_ZCL_ATTR_COLOR_CONTROL_CURRENT_HUE_ID, &state.hue) &&
+              setSceneAttribute(EZB_ZCL_CLUSTER_ID_COLOR_CONTROL, EZB_ZCL_ATTR_COLOR_CONTROL_CURRENT_SATURATION_ID, &state.saturation) &&
+              setSceneAttribute(EZB_ZCL_CLUSTER_ID_COLOR_CONTROL, EZB_ZCL_ATTR_COLOR_CONTROL_COLOR_TEMPERATURE_MIREDS_ID, &state.temperature) &&
+              setSceneAttribute(EZB_ZCL_CLUSTER_ID_COLOR_CONTROL, EZB_ZCL_ATTR_COLOR_CONTROL_COLOR_MODE_ID, &mode) &&
+              setSceneAttribute(EZB_ZCL_CLUSTER_ID_COLOR_CONTROL, EZB_ZCL_ATTR_COLOR_CONTROL_ENHANCED_COLOR_MODE_ID, &mode))) &&
+            (!changes.effect ||
+             (s_effects_writer.set(kEffectAttributeId, &effect) == EZB_ZCL_STATUS_SUCCESS &&
+              s_effects_writer.set(kEffectSpeedAttributeId, &state.speed) == EZB_ZCL_STATUS_SUCCESS));
+        s_scene_update = false;
+        s_scene_target = nullptr;
+        return ok;
+    }
+
+    void handleRecallScene(ezb_zcl_scenes_recall_scene_message_t *message)
+    {
+        if (message == nullptr)
+        {
+            ESP_LOGE(kTag, "Received an empty recall scene message");
+            return;
+        }
+        if (message->info.status != EZB_ZCL_STATUS_SUCCESS || message->info.dst_ep != kLightEndpoint)
+        {
+            message->out.result = EZB_ZCL_STATUS_FAIL;
+            return;
+        }
+        SceneChanges changes{currentLightingState()};
+        const ezb_zcl_scenes_extension_field_t *private_field = nullptr;
+        for (auto *field = message->in.field_set; field != nullptr; field = field->next)
+        {
+            if (field->cluster_id == kEffectsClusterId)
+            {
+                if (private_field != nullptr)
+                {
+                    message->out.result = EZB_ZCL_STATUS_INVALID_VALUE;
+                    ESP_LOGE(kTag, "Duplicate effects field in scene");
+                    return;
+                }
+                private_field = field;
+                continue;
+            }
+            if (!sceneDecodeField(changes, field->cluster_id, field->value, field->length))
+            {
+                message->out.result = EZB_ZCL_STATUS_INVALID_VALUE;
+                ESP_LOGE(kTag, "Invalid scene field: cluster=0x%04x length=%u", field->cluster_id, field->length);
+                return;
+            }
+        }
+        if (private_field != nullptr &&
+            !sceneDecodeField(changes, private_field->cluster_id, private_field->value, private_field->length))
+        {
+            message->out.result = EZB_ZCL_STATUS_INVALID_VALUE;
+            ESP_LOGE(kTag, "Invalid effects field in scene");
+            return;
+        }
+        if (changes.color && !changes.effect)
+        {
+            changes.state.effect = LightingEffect::Static;
+            changes.effect = true;
+        }
+        SceneChanges previous = changes;
+        previous.state = currentLightingState();
+        LightingState &state = changes.state;
+        uint8_t effect = static_cast<uint8_t>(state.effect);
+        const bool power_changed = changes.on && state.on != s_power_on;
+        bool power_saved = false;
+        esp_err_t err = ESP_OK;
+        const bool synced = syncSceneAttributes(changes);
+        if (synced && power_changed)
+        {
+            err = saveNvsByte(kPowerOnNvsKey, state.on ? 1U : 0U);
+            power_saved = err == ESP_OK;
+        }
+        if (synced && err == ESP_OK)
+            err = lightingTaskSetSceneState(state, static_cast<uint32_t>(message->in.transition_time) * 100U);
+        if (!synced || err != ESP_OK)
+        {
+            message->out.result = EZB_ZCL_STATUS_FAIL;
+            ESP_LOGE(kTag, "Failed to apply scene: attributes=%s error=%s",
+                     synced ? "ok" : "failed", esp_err_to_name(err));
+            if (!syncSceneAttributes(previous))
+                ESP_LOGE(kTag, "Failed to restore previous Zigbee attributes after scene failure");
+            if (power_saved && saveNvsByte(kPowerOnNvsKey, previous.state.on ? 1U : 0U) != ESP_OK)
+                ESP_LOGE(kTag, "Failed to restore previous saved power state after scene failure");
+            return;
+        }
+        s_power_on = state.on;
+        s_level = state.level;
+        s_x = state.x;
+        s_y = state.y;
+        s_hue = state.hue;
+        s_saturation = state.saturation;
+        s_color_temperature_mireds = state.temperature;
+        s_use_hue_saturation = state.color_mode == LightingColorMode::HueSaturation;
+        s_use_color_temperature = state.color_mode == LightingColorMode::Temperature;
+        s_effect = effect;
+        s_effect_speed = state.speed;
+        if (changes.effect)
+        {
+            const ezb_err_t effect_err = s_effects_writer.report(kEffectAttributeId);
+            const ezb_err_t speed_err = s_effects_writer.report(kEffectSpeedAttributeId);
+            if (effect_err != EZB_ERR_NONE || speed_err != EZB_ERR_NONE)
+                ESP_LOGE(kTag, "Failed to report scene effects: effect=%d speed=%d", effect_err, speed_err);
+        }
+        message->out.result = EZB_ZCL_STATUS_SUCCESS;
+        ESP_LOGI(kTag, "Recalled scene=%u group=0x%04x transition=%u effect=%u speed=%u",
+                 message->in.scene_id, message->in.group_id, message->in.transition_time, effect, state.speed);
+    }
+
     void actionHandler(ezb_zcl_core_action_callback_id_t callback_id, void *message)
     {
         ESP_LOGD(kTag, "Zigbee action callback: id=%u message=%p",
@@ -885,6 +1089,14 @@ namespace
         else if (callback_id == EZB_ZCL_CORE_COLOR_CONTROL_COLOR_MODE_CHANGE_CB_ID)
         {
             handleColorModeChange(static_cast<ezb_zcl_color_control_color_mode_change_message_t *>(message));
+        }
+        else if (callback_id == EZB_ZCL_CORE_SCENES_STORE_SCENE_CB_ID)
+        {
+            handleStoreScene(static_cast<ezb_zcl_scenes_store_scene_message_t *>(message));
+        }
+        else if (callback_id == EZB_ZCL_CORE_SCENES_RECALL_SCENE_CB_ID)
+        {
+            handleRecallScene(static_cast<ezb_zcl_scenes_recall_scene_message_t *>(message));
         }
         else if (callback_id == EZB_ZCL_CORE_OTA_UPGRADE_CLIENT_PROGRESS_CB_ID)
         {

@@ -12,6 +12,11 @@ namespace
 {
     constexpr char kTag[] = "lighting";
     constexpr uint32_t kFrameMs = 25;
+    struct LightingUpdate
+    {
+        LightingState state;
+        uint32_t transition_ms;
+    };
     QueueHandle_t s_queue = nullptr;
     LightingErrorCallback s_error_callback = nullptr;
 
@@ -33,12 +38,17 @@ namespace
         int64_t effect_start = esp_timer_get_time();
         bool have_state = false;
         bool log_static = false;
+        RgbwColor previous_color{};
+        RgbwColor transition_start_color{};
+        int64_t transition_start = 0;
+        uint32_t transition_ms = 0;
         esp_err_t previous_error = ESP_OK;
         while (true)
         {
-            LightingState next;
-            if (xQueueReceive(s_queue, &next, pdMS_TO_TICKS(kFrameMs)) == pdTRUE)
+            LightingUpdate update;
+            if (xQueueReceive(s_queue, &update, pdMS_TO_TICKS(kFrameMs)) == pdTRUE)
             {
+                const LightingState &next = update.state;
                 if (!have_state || next.effect != state.effect || next.speed != state.speed)
                 {
                     effect_start = esp_timer_get_time();
@@ -47,6 +57,9 @@ namespace
                              next.on ? 1U : 0U, static_cast<unsigned>(next.level));
                 }
                 state = next;
+                transition_start_color = previous_color;
+                transition_start = esp_timer_get_time();
+                transition_ms = update.transition_ms;
                 have_state = true;
                 log_static = state.effect == LightingEffect::Static;
             }
@@ -54,20 +67,24 @@ namespace
                 continue;
 
             const auto elapsed = static_cast<uint32_t>((esp_timer_get_time() - effect_start) / 1000);
-            const RgbwColor color = lightingRender(state, elapsed);
+            const RgbwColor target = lightingRender(state, elapsed);
+            const auto transition_elapsed = static_cast<uint32_t>((esp_timer_get_time() - transition_start) / 1000);
+            const RgbwColor color = lightingBlend(transition_start_color, target, transition_elapsed, transition_ms);
             const esp_err_t err = driver.setColor(color, state.color_order);
             if (err != ESP_OK)
             {
                 ESP_LOGE(kTag, "Failed to update LED output: %s", esp_err_to_name(err));
                 vTaskDelay(pdMS_TO_TICKS(1000));
             }
-            else if (log_static)
+            else if (log_static && transition_elapsed >= transition_ms)
             {
                 ESP_LOGI(kTag, "Static RGBW (logical, brightness-scaled)=(%u,%u,%u,%u)",
                          static_cast<unsigned>(color.red), static_cast<unsigned>(color.green),
                          static_cast<unsigned>(color.blue), static_cast<unsigned>(color.white));
                 log_static = false;
             }
+            if (err == ESP_OK)
+                previous_color = color;
             if (err != previous_error && s_error_callback != nullptr && s_error_callback(err) == ESP_OK)
             {
                 if (err == ESP_OK)
@@ -82,7 +99,7 @@ esp_err_t lightingTaskStart(LightingErrorCallback callback)
 {
     if (s_queue != nullptr)
         return ESP_ERR_INVALID_STATE;
-    s_queue = xQueueCreate(1, sizeof(LightingState));
+    s_queue = xQueueCreate(1, sizeof(LightingUpdate));
     if (s_queue == nullptr)
         return ESP_ERR_NO_MEM;
     s_error_callback = callback;
@@ -104,7 +121,13 @@ esp_err_t lightingTaskStart(LightingErrorCallback callback)
 
 esp_err_t lightingTaskSetState(const LightingState &state)
 {
+    return lightingTaskSetSceneState(state, 0);
+}
+
+esp_err_t lightingTaskSetSceneState(const LightingState &state, uint32_t transition_ms)
+{
     if (s_queue == nullptr)
         return ESP_ERR_INVALID_STATE;
-    return xQueueOverwrite(s_queue, &state) == pdPASS ? ESP_OK : ESP_FAIL;
+    const LightingUpdate update{state, transition_ms};
+    return xQueueOverwrite(s_queue, &update) == pdPASS ? ESP_OK : ESP_FAIL;
 }

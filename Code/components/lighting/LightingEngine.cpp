@@ -82,3 +82,15 @@ RgbwColor lightingRender(const LightingState &state, uint32_t elapsed_ms)
     return {scale(color.red, level), scale(color.green, level),
             scale(color.blue, level), scale(color.white, level)};
 }
+
+RgbwColor lightingBlend(const RgbwColor &from, const RgbwColor &to, uint32_t elapsed_ms, uint32_t duration_ms)
+{
+    if (duration_ms == 0 || elapsed_ms >= duration_ms)
+        return to;
+    const auto blend = [elapsed_ms, duration_ms](uint8_t a, uint8_t b) {
+        return static_cast<uint8_t>((static_cast<uint64_t>(a) * (duration_ms - elapsed_ms) +
+                                     static_cast<uint64_t>(b) * elapsed_ms) / duration_ms);
+    };
+    return {blend(from.red, to.red), blend(from.green, to.green),
+            blend(from.blue, to.blue), blend(from.white, to.white)};
+}

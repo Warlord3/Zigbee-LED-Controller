@@ -97,6 +97,25 @@ export default {
         convertGet: async (entity, key) => {
             await entity.read(colorOrderClusterName, [key === 'color_order' ? 'colorOrder' : 'whiteTemperature']);
         },
+    }, {
+        key: ['scene_recall_with_transition'],
+        convertSet: async (entity, key, value) => {
+            if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+                throw new Error('scene_recall_with_transition requires {ID, transition, group_id?}');
+            }
+            const groupid = entity.groupID ?? value.group_id ?? 0;
+            const sceneid = value.ID;
+            const transition = value.transition;
+            if (!Number.isInteger(groupid) || groupid < 0 || groupid > 0xFFF7 ||
+                !Number.isInteger(sceneid) || sceneid < 0 || sceneid > 255 || (groupid === 0 && sceneid === 0) ||
+                typeof transition !== 'number' || !Number.isFinite(transition) || transition < 0 || transition > 6553.4) {
+                throw new Error('Invalid scene ID, group ID, or transition (0 to 6553.4 seconds)');
+            }
+            await entity.command('genScenes', 'recall', {
+                groupid, sceneid, transitionTime: Math.round(transition * 10),
+            }, {disableDefaultResponse: true});
+            return {state: {}};
+        },
     }],
     configure: async (device, coordinatorEndpoint) => {
         const endpoint = device.getEndpoint(10);

@@ -83,6 +83,21 @@ async function main() {
     assert.equal(reads[2].attributes[0], 'whiteTemperature');
     assert.equal(colorOrderFrom.convert(null, {data: {whiteTemperature: 3}}).white_led_temperature, undefined);
 
+    const sceneTo = definition.toZigbee[2];
+    const commands = [];
+    const sceneEntity = {command: async (...args) => commands.push(args)};
+    await sceneTo.convertSet(sceneEntity, 'scene_recall_with_transition', {ID: 2, transition: 1.5});
+    assert.equal(commands[0][0], 'genScenes');
+    assert.equal(commands[0][1], 'recall');
+    assert.equal(commands[0][2].groupid, 0);
+    assert.equal(commands[0][2].sceneid, 2);
+    assert.equal(commands[0][2].transitionTime, 15);
+    await sceneTo.convertSet({...sceneEntity, groupID: 7}, 'scene_recall_with_transition', {ID: 0, transition: 0});
+    assert.equal(commands[1][2].groupid, 7);
+    await assert.rejects(() => sceneTo.convertSet(sceneEntity, 'scene_recall_with_transition', {ID: 0, transition: 1}));
+    await assert.rejects(() => sceneTo.convertSet(sceneEntity, 'scene_recall_with_transition', {ID: 1, transition: 6553.5}));
+    await assert.rejects(() => sceneTo.convertSet(sceneEntity, 'scene_recall_with_transition', null));
+
     const configured = [];
     const endpoint = {
         bind: async (...args) => configured.push(['bind', ...args]),
