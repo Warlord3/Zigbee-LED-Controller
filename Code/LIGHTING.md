@@ -5,8 +5,7 @@ from Zigbee. Rapid changes can be coalesced; LED driver errors are logged and
 reported back to the Zigbee task. A successful Zigbee write confirms that a
 change was accepted, not that the hardware has already applied it.
 
-The existing light endpoint and white-level cluster remain unchanged. Endpoint
-10 also has custom cluster `0xFC01`:
+Light endpoint 10 also has custom cluster `0xFC01`:
 
 | Attribute | Type | Access | Meaning |
 | --- | --- | --- | --- |
@@ -25,8 +24,11 @@ the dedicated white LED's temperature: `0` warm white (2700 K, default),
 `1` neutral white (4000 K), or `2` cold white (6500 K). The selection is saved
 across reboots.
 
+The legacy white-level cluster `0xFC00` and its endpoint 11 have been removed.
+Clients using it must stop sending white-level writes.
+
 Install the updated [Zigbee2MQTT converter](zigbee2mqtt_rgbw_controller.js)
-and re-interview the device after adding clusters. Then reconfigure the device
+and re-interview the device after endpoint or cluster changes. Then reconfigure the device
 in Zigbee2MQTT to run the converter's binding and reporting setup. For example,
 publish `{"id":"DEVICE_NAME"}` to `zigbee2mqtt/bridge/request/device/configure`
 and check the corresponding response for errors. The converter exposes
@@ -41,12 +43,12 @@ Color-temperature mode uses the white channel alone at its selected preset.
 Cooler settings add blue; warmer settings add red. The white channel stays
 at the requested brightness. This is an approximate, uncalibrated mix; actual
 color and brightness depend on the LEDs.
-Temperature controls the white channel in this mode, while the separate
-white-level setting applies in RGB modes.
+Temperature controls the white channel in this mode; independent Zigbee
+white-level control is not exposed.
 
 Effects and speed are not persisted across reboots. Standard on/off and level
-commands continue to control effects. Changing color, color temperature, or
-white level stops the effect, returns to static color, and reports the effect
+commands continue to control effects. Changing color or color temperature
+stops the effect, returns to static color, and reports the effect
 attribute to bound Zigbee clients. Rainbow cycles hue
 and keeps the white channel; breathing scales the current color and white
 channel; fire produces a flickering orange with the white channel off. Speed

@@ -27,10 +27,6 @@ namespace
 
     constexpr char kTag[] = "zigbee-rgbw";
     constexpr uint8_t kLightEndpoint = 10;
-    constexpr uint8_t kRgbwExtensionEndpoint = 11;
-    constexpr uint16_t kRgbwClusterId = 0xFC00;
-    constexpr uint16_t kWhiteLevelAttributeId = 0x0000;
-    constexpr uint16_t kCustomDeviceId = 0xFFFF;
     constexpr uint8_t kMaxChildren = 10;
     constexpr uint8_t kDefaultLevel = 254;
     constexpr uint16_t kDefaultX = 0x616B;
@@ -103,7 +99,6 @@ namespace
     bool s_use_hue_saturation = false;
     bool s_use_color_temperature = false;
     uint8_t s_level = kDefaultLevel;
-    uint8_t s_white = 0;
     uint8_t s_hue = 0;
     uint8_t s_saturation = 0;
     uint16_t s_x = kDefaultX;
@@ -221,7 +216,6 @@ namespace
         LightingState state{};
         state.on = s_power_on;
         state.level = s_level;
-        state.white = s_white;
         state.hue = s_hue;
         state.saturation = s_saturation;
         state.x = s_x;
@@ -735,23 +729,6 @@ namespace
                 }
             }
         }
-        else if (message->info.dst_ep == kRgbwExtensionEndpoint &&
-                 message->info.cluster_id == kRgbwClusterId &&
-                 attribute.id == kWhiteLevelAttributeId)
-        {
-            if (attribute.data.type != EZB_ZCL_ATTR_TYPE_UINT8)
-            {
-                message->out.result = EZB_ZCL_STATUS_INVALID_TYPE;
-                ESP_LOGD(kTag, "Zigbee white rejected: type=%u result=%u",
-                         static_cast<unsigned>(attribute.data.type),
-                         static_cast<unsigned>(message->out.result));
-                return;
-            }
-            s_white = *static_cast<const uint8_t *>(attribute.data.value);
-            color_changed = true;
-            ESP_LOGD(kTag, "Zigbee white value=%u", static_cast<unsigned>(s_white));
-            changed = true;
-        }
         if (changed)
         {
             esp_err_t err = color_changed ? stopEffect() : ESP_OK;
@@ -1072,33 +1049,6 @@ namespace
         ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(zigbee_err), kTag, "Failed to add firmware version");
         zigbee_err = ezb_af_device_add_endpoint_desc(device, light_endpoint);
         ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(zigbee_err), kTag, "Failed to add light endpoint");
-
-        ezb_af_ep_config_t custom_endpoint_config{};
-        custom_endpoint_config.ep_id = kRgbwExtensionEndpoint;
-        custom_endpoint_config.app_profile_id = EZB_AF_HA_PROFILE_ID;
-        custom_endpoint_config.app_device_id = kCustomDeviceId;
-        ezb_af_ep_desc_t custom_endpoint = ezb_af_create_endpoint_desc(&custom_endpoint_config);
-        ESP_RETURN_ON_FALSE(custom_endpoint != nullptr, ESP_ERR_NO_MEM, kTag, "Failed to create RGBW endpoint");
-
-        const ezb_zcl_custom_cluster_config_t custom_cluster_config{
-            kRgbwClusterId,
-            nullptr,
-            nullptr,
-        };
-        ezb_zcl_cluster_desc_t custom_cluster =
-            ezb_zcl_custom_create_cluster_desc(&custom_cluster_config, EZB_ZCL_CLUSTER_SERVER);
-        ESP_RETURN_ON_FALSE(custom_cluster != nullptr, ESP_ERR_NO_MEM, kTag, "Failed to create RGBW cluster");
-
-        zigbee_err = ezb_zcl_custom_cluster_desc_add_attr(
-            custom_cluster, kWhiteLevelAttributeId, EZB_ZCL_ATTR_TYPE_UINT8,
-            EZB_ZCL_ATTR_ACCESS_READ_WRITE, &s_white);
-        ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(zigbee_err), kTag, "Failed to add RGBW white attribute");
-
-        zigbee_err = ezb_af_endpoint_add_cluster_desc(custom_endpoint, custom_cluster);
-        ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(zigbee_err), kTag, "Failed to add RGBW cluster");
-
-        zigbee_err = ezb_af_device_add_endpoint_desc(device, custom_endpoint);
-        ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(zigbee_err), kTag, "Failed to add RGBW endpoint");
 
         return esp_zigbee_err_to_esp(ezb_af_device_desc_register(device));
     }
