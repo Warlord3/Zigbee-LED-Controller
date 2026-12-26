@@ -32,6 +32,7 @@ namespace
         LightingState state{};
         int64_t effect_start = esp_timer_get_time();
         bool have_state = false;
+        bool log_static = false;
         esp_err_t previous_error = ESP_OK;
         while (true)
         {
@@ -47,16 +48,25 @@ namespace
                 }
                 state = next;
                 have_state = true;
+                log_static = state.effect == LightingEffect::Static;
             }
             if (!have_state)
                 continue;
 
             const auto elapsed = static_cast<uint32_t>((esp_timer_get_time() - effect_start) / 1000);
-            const esp_err_t err = driver.setColor(lightingRender(state, elapsed), state.color_order);
+            const RgbwColor color = lightingRender(state, elapsed);
+            const esp_err_t err = driver.setColor(color, state.color_order);
             if (err != ESP_OK)
             {
                 ESP_LOGE(kTag, "Failed to update LED output: %s", esp_err_to_name(err));
                 vTaskDelay(pdMS_TO_TICKS(1000));
+            }
+            else if (log_static)
+            {
+                ESP_LOGI(kTag, "Static RGBW (logical, brightness-scaled)=(%u,%u,%u,%u)",
+                         static_cast<unsigned>(color.red), static_cast<unsigned>(color.green),
+                         static_cast<unsigned>(color.blue), static_cast<unsigned>(color.white));
+                log_static = false;
             }
             if (err != previous_error && s_error_callback != nullptr && s_error_callback(err) == ESP_OK)
             {

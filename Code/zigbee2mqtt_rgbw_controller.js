@@ -1,6 +1,6 @@
 import * as m from 'zigbee-herdsman-converters/lib/modernExtend';
 import * as exposes from 'zigbee-herdsman-converters/lib/exposes';
-import {Zcl} from 'zigbee-herdsman';
+import { Zcl } from 'zigbee-herdsman';
 
 const effects = ['static', 'rainbow', 'breathing', 'fire'];
 const cluster = 'rgbwEffects';
@@ -8,20 +8,22 @@ const effectsCluster = m.deviceAddCustomCluster(cluster, {
     name: cluster,
     ID: 0xFC01,
     attributes: {
-        effect: {name: 'effect', ID: 0x0000, type: Zcl.DataType.UINT8, write: true, report: true, min: 0, max: 3},
-        speed: {name: 'speed', ID: 0x0001, type: Zcl.DataType.UINT8, write: true, report: true, min: 1, max: 255},
-        ledStatus: {name: 'ledStatus', ID: 0x0002, type: Zcl.DataType.UINT32, report: true},
+        effect: { name: 'effect', ID: 0x0000, type: Zcl.DataType.UINT8, write: true, report: true, min: 0, max: 3 },
+        speed: { name: 'speed', ID: 0x0001, type: Zcl.DataType.UINT8, write: true, report: true, min: 1, max: 255 },
+        ledStatus: { name: 'ledStatus', ID: 0x0002, type: Zcl.DataType.UINT32, report: true },
     },
     commands: {},
     commandsResponse: {},
 });
 const colorOrderClusterName = 'rgbwColorOrder';
 const colorOrders = ['RGBW', 'GRBW'];
+const whiteTemperatures = ['warm_white', 'neutral_white', 'cold_white'];
 const colorOrderCluster = m.deviceAddCustomCluster(colorOrderClusterName, {
     name: colorOrderClusterName,
     ID: 0xFC02,
     attributes: {
-        colorOrder: {name: 'colorOrder', ID: 0x0000, type: Zcl.DataType.UINT8, write: true, report: true, min: 0, max: 1},
+        colorOrder: { name: 'colorOrder', ID: 0x0000, type: Zcl.DataType.UINT8, write: true, report: true, min: 0, max: 1 },
+        whiteTemperature: { name: 'whiteTemperature', ID: 0x0001, type: Zcl.DataType.UINT8, write: true, report: true, min: 0, max: 2 },
     },
     commands: {},
     commandsResponse: {},
@@ -39,6 +41,8 @@ export default {
         exposes.presets.numeric('effect_speed', exposes.access.ALL).withValueMin(1).withValueMax(255).withValueStep(1),
         exposes.presets.numeric('led_status', exposes.access.STATE_GET).withDescription('ESP-IDF LED driver status (0 means OK)'),
         exposes.presets.enum('color_order', exposes.access.ALL, colorOrders).withDescription('Physical LED channel order'),
+        exposes.presets.enum('white_led_temperature', exposes.access.ALL, whiteTemperatures)
+            .withDescription('Dedicated white LED: 2700 K, 4000 K, or 6500 K'),
     ],
     fromZigbee: [{
         cluster,
@@ -55,7 +59,11 @@ export default {
         type: ['attributeReport', 'readResponse'],
         convert: (model, msg) => {
             const order = colorOrders[msg.data.colorOrder];
-            return order === undefined ? {} : {color_order: order};
+            const temperature = whiteTemperatures[msg.data.whiteTemperature];
+            const result = {};
+            if (order !== undefined) result.color_order = order;
+            if (temperature !== undefined) result.white_led_temperature = temperature;
+            return result;
         },
     }],
     toZigbee: [{
@@ -64,44 +72,47 @@ export default {
             if (key === 'lighting_effect') {
                 const index = effects.indexOf(value);
                 if (index < 0) throw new Error(`Unknown lighting effect: ${value}`);
-                await entity.write(cluster, {effect: index});
+                await entity.write(cluster, { effect: index });
             } else if (key === 'effect_speed') {
                 if (!Number.isInteger(value) || value < 1 || value > 255) throw new Error('Effect speed must be an integer from 1 to 255');
-                await entity.write(cluster, {speed: value});
+                await entity.write(cluster, { speed: value });
             } else {
                 throw new Error(`${key} is read-only`);
             }
-            return {state: {[key]: value}};
+            return { state: { [key]: value } };
         },
         convertGet: async (entity, key) => {
-            await entity.read(cluster, [{lighting_effect: 'effect', effect_speed: 'speed', led_status: 'ledStatus'}[key]]);
+            await entity.read(cluster, [{ lighting_effect: 'effect', effect_speed: 'speed', led_status: 'ledStatus' }[key]]);
         },
     }, {
-        key: ['color_order'],
+        key: ['color_order', 'white_led_temperature'],
         convertSet: async (entity, key, value) => {
-            const order = colorOrders.indexOf(value);
-            if (order < 0) throw new Error(`Unknown color order: ${value}`);
-            await entity.write(colorOrderClusterName, {colorOrder: order});
-            return {state: {[key]: value}};
+            const values = key === 'color_order' ? colorOrders : whiteTemperatures;
+            const attribute = key === 'color_order' ? 'colorOrder' : 'whiteTemperature';
+            const selection = values.indexOf(value);
+            if (selection < 0) throw new Error(`Invalid ${key}: ${value}`);
+            await entity.write(colorOrderClusterName, { [attribute]: selection });
+            return { state: { [key]: value } };
         },
-        convertGet: async (entity) => {
-            await entity.read(colorOrderClusterName, ['colorOrder']);
+        convertGet: async (entity, key) => {
+            await entity.read(colorOrderClusterName, [key === 'color_order' ? 'colorOrder' : 'whiteTemperature']);
         },
     }],
     configure: async (device, coordinatorEndpoint) => {
         const endpoint = device.getEndpoint(10);
         await endpoint.bind(cluster, coordinatorEndpoint);
         await endpoint.configureReporting(cluster, [
-            {attribute: 'effect', minimumReportInterval: 0, maximumReportInterval: 3600, reportableChange: 1},
-            {attribute: 'speed', minimumReportInterval: 0, maximumReportInterval: 3600, reportableChange: 1},
-            {attribute: 'ledStatus', minimumReportInterval: 0, maximumReportInterval: 3600, reportableChange: 1},
+            { attribute: 'effect', minimumReportInterval: 0, maximumReportInterval: 3600, reportableChange: 1 },
+            { attribute: 'speed', minimumReportInterval: 0, maximumReportInterval: 3600, reportableChange: 1 },
+            { attribute: 'ledStatus', minimumReportInterval: 0, maximumReportInterval: 3600, reportableChange: 1 },
         ]);
         await endpoint.read(cluster, ['effect', 'speed', 'ledStatus']);
         await endpoint.bind(colorOrderClusterName, coordinatorEndpoint);
         await endpoint.configureReporting(colorOrderClusterName, [
-            {attribute: 'colorOrder', minimumReportInterval: 0, maximumReportInterval: 3600, reportableChange: 1},
+            { attribute: 'colorOrder', minimumReportInterval: 0, maximumReportInterval: 3600, reportableChange: 1 },
+            { attribute: 'whiteTemperature', minimumReportInterval: 0, maximumReportInterval: 3600, reportableChange: 1 },
         ]);
-        await endpoint.read(colorOrderClusterName, ['colorOrder']);
+        await endpoint.read(colorOrderClusterName, ['colorOrder', 'whiteTemperature']);
     },
 
     // Aktiviert standardmäßig Ein/Aus, Helligkeit, Farbe (XY/HS) und Farbtemperatur
@@ -109,7 +120,8 @@ export default {
         effectsCluster,
         colorOrderCluster,
         m.light({
-            colorTemp: { range: [153, 500] }, // Mired-Bereich (ggf. anpassen)
+            effect: false,
+            colorTemp: { range: [153, 500], startup: false }, // Mired-Bereich (ggf. anpassen)
             color: { modes: ['xy', 'hs'] },  // Unterstützte Farbmodi
 
         }),

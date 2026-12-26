@@ -6,6 +6,7 @@
 #include "EffectsAttributeWriter.h"
 #include "StateStorage.h"
 #include "ZigbeeClusters.h"
+#include "rgbw_color_math.hpp"
 #include "esp_check.h"
 #include "esp_log.h"
 #include "esp_mac.h"
@@ -17,7 +18,9 @@
 #include "ota_boot_check.hpp"
 #include "zigbee_firmware_version.hpp"
 #include "zigbee_ota.hpp"
+#include "ezbee/aps.h"
 #include "ezbee/zha.h"
+#include "ezbee/zcl/zcl_reporting.h"
 
 namespace
 {
@@ -32,8 +35,6 @@ namespace
     constexpr uint8_t kDefaultLevel = 254;
     constexpr uint16_t kDefaultX = 0x616B;
     constexpr uint16_t kDefaultY = 0x607D;
-    constexpr uint16_t kMinColorTemperatureMireds = 153;
-    constexpr uint16_t kMaxColorTemperatureMireds = 500;
     constexpr uint16_t kDefaultColorTemperatureMireds = 250;
     constexpr char kPowerOnNvsKey[] = "power_on";
     constexpr char kStartupOnOffNvsKey[] = "startup_on_off";
@@ -111,6 +112,7 @@ namespace
     uint8_t s_effect = 0;
     uint8_t s_effect_speed = 128;
     uint8_t s_color_order = static_cast<uint8_t>(ColorOrder::Grbw);
+    uint8_t s_white_temperature = static_cast<uint8_t>(WhiteTemperature::Warm);
     uint32_t s_led_status = 0;
     ezb_zcl_cluster_desc_t s_color_control_cluster = nullptr;
     EffectsAttributeWriter s_effects_writer(kLightEndpoint);
@@ -164,8 +166,26 @@ namespace
         s_effect = effect;
         const ezb_err_t report_err = s_effects_writer.reportEffect();
         if (report_err != EZB_ERR_NONE)
-            ESP_LOGE(kTag, "Failed to report static effect: %s",
-                     esp_err_to_name(esp_zigbee_err_to_esp(report_err)));
+        {
+            ezb_aps_bind_table_iterator_t iterator;
+            ezb_aps_bind_table_iterator_init(&iterator);
+            ezb_aps_bind_info_t binding{};
+            unsigned binding_count = 0;
+            ezb_err_t iteration_err;
+            while ((iteration_err = ezb_aps_get_next_binding(&iterator, &binding)) == EZB_ERR_NONE)
+            {
+                if (binding.src_ep == kLightEndpoint && binding.cluster_id == kEffectsClusterId)
+                    ++binding_count;
+            }
+            const bool reporting_info_present = ezb_zcl_reporting_info_find(
+                kLightEndpoint, kEffectsClusterId, EZB_ZCL_CLUSTER_SERVER,
+                kEffectAttributeId, EZB_ZCL_STD_MANUF_CODE) != EZB_ZCL_INVALID_REPORTING_INFO;
+            ESP_LOGE(kTag, "Failed to report static effect: %s (Zigbee error=%d, bindings=%u, reporting_info=%s)",
+                     esp_err_to_name(esp_zigbee_err_to_esp(report_err)), report_err, binding_count,
+                     reporting_info_present ? "present" : "missing");
+            if (iteration_err != EZB_ERR_NOT_FOUND)
+                ESP_LOGE(kTag, "Failed to inspect Zigbee bindings: Zigbee error=%d", iteration_err);
+        }
         return ESP_OK;
     }
 
@@ -207,6 +227,7 @@ namespace
         state.x = s_x;
         state.y = s_y;
         state.temperature = s_color_temperature_mireds;
+        state.white_temperature = static_cast<WhiteTemperature>(s_white_temperature);
         state.color_mode = s_use_color_temperature ? LightingColorMode::Temperature
                            : s_use_hue_saturation ? LightingColorMode::HueSaturation
                                                   : LightingColorMode::Xy;
@@ -304,17 +325,35 @@ namespace
     {
         if (endpoint != kLightEndpoint || value == nullptr)
             return EZB_ZCL_STATUS_INVALID_VALUE;
+        const uint8_t requested = *static_cast<const uint8_t *>(value);
+        if (attribute == kWhiteTemperatureAttributeId)
+        {
+            if (!validWhiteTemperature(requested))
+            {
+                ESP_LOGW(kTag, "Invalid white LED temperature preset: %u", static_cast<unsigned>(requested));
+                return EZB_ZCL_STATUS_INVALID_VALUE;
+            }
+            if (requested != s_white_temperature)
+            {
+                const esp_err_t err = saveWhiteTemperature(requested);
+                if (err != ESP_OK)
+                {
+                    ESP_LOGE(kTag, "Failed to save white LED temperature preset: %s", esp_err_to_name(err));
+                    return EZB_ZCL_STATUS_FAIL;
+                }
+            }
+            return EZB_ZCL_STATUS_SUCCESS;
+        }
         if (attribute != kColorOrderAttributeId)
             return EZB_ZCL_STATUS_UNSUP_ATTRIB;
-        const uint8_t order = *static_cast<const uint8_t *>(value);
-        if (!validColorOrder(order))
+        if (!validColorOrder(requested))
         {
-            ESP_LOGW(kTag, "Invalid color order: %u", static_cast<unsigned>(order));
+            ESP_LOGW(kTag, "Invalid color order: %u", static_cast<unsigned>(requested));
             return EZB_ZCL_STATUS_INVALID_VALUE;
         }
-        if (order != s_color_order)
+        if (requested != s_color_order)
         {
-            const esp_err_t err = saveColorOrder(order);
+            const esp_err_t err = saveColorOrder(requested);
             if (err != ESP_OK)
             {
                 ESP_LOGE(kTag, "Failed to save color order: %s", esp_err_to_name(err));
@@ -326,22 +365,34 @@ namespace
 
     void colorOrderAttributeWritten(uint8_t endpoint, uint16_t attribute, void *value, uint16_t)
     {
-        if (endpoint != kLightEndpoint || attribute != kColorOrderAttributeId || value == nullptr)
+        if (endpoint != kLightEndpoint || value == nullptr)
         {
-            ESP_LOGE(kTag, "Invalid color-order attribute notification");
+            ESP_LOGE(kTag, "Invalid color configuration attribute notification");
             return;
         }
-        const uint8_t order = *static_cast<const uint8_t *>(value);
-        if (!validColorOrder(order))
+        const uint8_t requested = *static_cast<const uint8_t *>(value);
+        if (attribute == kWhiteTemperatureAttributeId && validWhiteTemperature(requested))
         {
-            ESP_LOGE(kTag, "Invalid color-order notification: %u", static_cast<unsigned>(order));
+            s_white_temperature = requested;
+            ESP_LOGI(kTag, "White LED temperature preset=%u (%u mireds)",
+                     static_cast<unsigned>(requested),
+                     static_cast<unsigned>(whiteTemperatureMireds(static_cast<WhiteTemperature>(requested))));
+        }
+        else if (attribute == kColorOrderAttributeId && validColorOrder(requested))
+        {
+            s_color_order = requested;
+            ESP_LOGI(kTag, "Color order set to %s",
+                     requested == static_cast<uint8_t>(ColorOrder::Grbw) ? "GRBW" : "RGBW");
+        }
+        else
+        {
+            ESP_LOGE(kTag, "Invalid color configuration notification: attribute=0x%04x value=%u",
+                     static_cast<unsigned>(attribute), static_cast<unsigned>(requested));
             return;
         }
-        s_color_order = order;
-        ESP_LOGI(kTag, "Color order set to %s", order == static_cast<uint8_t>(ColorOrder::Grbw) ? "GRBW" : "RGBW");
         const esp_err_t err = applyCurrentColor();
         if (err != ESP_OK)
-            ESP_LOGE(kTag, "Failed to queue color-order change: %s", esp_err_to_name(err));
+            ESP_LOGE(kTag, "Failed to queue color configuration change: %s", esp_err_to_name(err));
     }
 
     void colorOrderClusterInit(uint8_t endpoint)
@@ -366,6 +417,15 @@ namespace
         }
         ESP_LOGI(kTag, "Restored color order: %s",
                  s_color_order == static_cast<uint8_t>(ColorOrder::Grbw) ? "GRBW" : "RGBW");
+        err = loadWhiteTemperature(&s_white_temperature);
+        if (err != ESP_OK)
+        {
+            ESP_LOGE(kTag, "Failed to load white LED temperature preset: %s", esp_err_to_name(err));
+            return err;
+        }
+        ESP_LOGI(kTag, "Restored white LED temperature preset=%u (%u mireds)",
+                 static_cast<unsigned>(s_white_temperature),
+                 static_cast<unsigned>(whiteTemperatureMireds(static_cast<WhiteTemperature>(s_white_temperature))));
         uint8_t stored_power = 0;
         err = loadNvsByte(kPowerOnNvsKey, &stored_power);
         if (err == ESP_OK)
@@ -945,6 +1005,10 @@ namespace
             order_cluster, kColorOrderAttributeId, EZB_ZCL_ATTR_TYPE_UINT8,
             EZB_ZCL_ATTR_ACCESS_READ_WRITE | EZB_ZCL_ATTR_ACCESS_REPORTING, &s_color_order);
         ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(zigbee_err), kTag, "Failed to add color-order attribute");
+        zigbee_err = ezb_zcl_custom_cluster_desc_add_attr(
+            order_cluster, kWhiteTemperatureAttributeId, EZB_ZCL_ATTR_TYPE_UINT8,
+            EZB_ZCL_ATTR_ACCESS_READ_WRITE | EZB_ZCL_ATTR_ACCESS_REPORTING, &s_white_temperature);
+        ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(zigbee_err), kTag, "Failed to add white temperature attribute");
         zigbee_err = ezb_af_endpoint_add_cluster_desc(light_endpoint, order_cluster);
         ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(zigbee_err), kTag, "Failed to add color-order cluster");
         ezb_zcl_cluster_desc_t on_off_cluster =

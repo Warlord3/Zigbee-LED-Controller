@@ -1,12 +1,14 @@
 #include "StateStorage.h"
 
 #include "ColorOrder.h"
+#include "WhiteTemperature.h"
 #include "nvs.h"
 
 namespace
 {
 constexpr char kStateNvsNamespace[] = "rgbw";
 constexpr char kColorOrderNvsKey[] = "color_order";
+constexpr char kWhiteTemperatureNvsKey[] = "white_temp";
 }
 
 esp_err_t loadNvsByte(const char *key, uint8_t *value)
@@ -48,4 +50,19 @@ esp_err_t saveColorOrder(uint8_t order)
     if (!validColorOrder(order))
         return ESP_ERR_INVALID_ARG;
     return saveNvsByte(kColorOrderNvsKey, order);
+}
+
+esp_err_t loadWhiteTemperature(uint8_t *temperature)
+{
+    const esp_err_t err = loadNvsByte(kWhiteTemperatureNvsKey, temperature);
+    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND)
+        return err;
+    return validWhiteTemperature(*temperature) ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
+esp_err_t saveWhiteTemperature(uint8_t temperature)
+{
+    if (!validWhiteTemperature(temperature))
+        return ESP_ERR_INVALID_ARG;
+    return saveNvsByte(kWhiteTemperatureNvsKey, temperature);
 }

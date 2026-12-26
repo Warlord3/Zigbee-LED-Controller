@@ -3,9 +3,10 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 async function main() {
+    let lightOptions;
     const extension = {
         deviceAddCustomCluster: (name, definition) => ({name, definition}),
-        light: () => ({}),
+        light: (options) => { lightOptions = options; return {}; },
     };
     const expose = () => ({
         withValueMin() { return this; },
@@ -32,6 +33,8 @@ async function main() {
     });
     await module.evaluate();
     const definition = module.namespace.default;
+    assert.equal(lightOptions.effect, false);
+    assert.equal(lightOptions.colorTemp.startup, false);
     const to = definition.toZigbee[0];
     const from = definition.fromZigbee[0];
     const writes = [];
@@ -64,12 +67,21 @@ async function main() {
     await colorOrderTo.convertSet(entity, 'color_order', 'GRBW');
     assert.equal(writes[3].data.colorOrder, 1);
     await assert.rejects(() => colorOrderTo.convertSet(entity, 'color_order', 'BRGW'));
-    await colorOrderTo.convertGet(entity);
+    await colorOrderTo.convertGet(entity, 'color_order');
     assert.equal(reads[1].cluster, 'rgbwColorOrder');
     assert.equal(reads[1].attributes[0], 'colorOrder');
     assert.equal(colorOrderFrom.convert(null, {data: {colorOrder: 1}}).color_order, 'GRBW');
     assert.equal(colorOrderFrom.convert(null, {data: {colorOrder: 0}}).color_order, 'RGBW');
     assert.equal(colorOrderFrom.convert(null, {data: {colorOrder: 2}}).color_order, undefined);
+    for (const [index, value] of ['warm_white', 'neutral_white', 'cold_white'].entries()) {
+        await colorOrderTo.convertSet(entity, 'white_led_temperature', value);
+        assert.equal(writes[4 + index].data.whiteTemperature, index);
+        assert.equal(colorOrderFrom.convert(null, {data: {whiteTemperature: index}}).white_led_temperature, value);
+    }
+    await assert.rejects(() => colorOrderTo.convertSet(entity, 'white_led_temperature', 'invalid'));
+    await colorOrderTo.convertGet(entity, 'white_led_temperature');
+    assert.equal(reads[2].attributes[0], 'whiteTemperature');
+    assert.equal(colorOrderFrom.convert(null, {data: {whiteTemperature: 3}}).white_led_temperature, undefined);
 
     const configured = [];
     const endpoint = {
@@ -83,6 +95,8 @@ async function main() {
     }}, {});
     assert.deepEqual(configured.map((entry) => entry[0]), ['bind', 'report', 'read', 'bind', 'report', 'read']);
     assert.equal(configured[3][1], 'rgbwColorOrder');
+    assert.equal(configured[4][2][1].attribute, 'whiteTemperature');
+    assert.equal(configured[5][2][1], 'whiteTemperature');
 }
 
 main().catch((error) => {

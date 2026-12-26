@@ -4,6 +4,10 @@
 #include <cstdint>
 
 #include "rgbw_led.hpp"
+#include "WhiteTemperature.h"
+
+constexpr uint16_t kMinColorTemperatureMireds = 153;
+constexpr uint16_t kMaxColorTemperatureMireds = 500;
 
 inline uint8_t rgbwColorComponent(float value)
 {
@@ -34,6 +38,29 @@ inline RgbwColor rgbwColorFromMireds(uint16_t mireds, uint8_t white)
                                  : 138.5177312231F * std::log(temperature - 10.0F) - 305.0447927307F;
 
     return {rgbwColorComponent(red), rgbwColorComponent(green), rgbwColorComponent(blue), white};
+}
+
+inline RgbwColor rgbwTemperatureMix(uint16_t mireds, WhiteTemperature white_temperature)
+{
+    if (mireds < kMinColorTemperatureMireds)
+        mireds = kMinColorTemperatureMireds;
+    else if (mireds > kMaxColorTemperatureMireds)
+        mireds = kMaxColorTemperatureMireds;
+
+    const uint16_t reference = whiteTemperatureMireds(white_temperature);
+    if (mireds <= reference)
+    {
+        constexpr uint16_t range = kMaxColorTemperatureMireds - kMinColorTemperatureMireds;
+        const uint8_t blue = static_cast<uint8_t>(
+            (static_cast<uint32_t>(reference - mireds) * 255U + range / 2U) / range);
+        return {0, 0, blue, 255};
+    }
+
+    const uint16_t range = kMaxColorTemperatureMireds - reference;
+    const uint16_t warm = mireds - reference;
+    const uint8_t red = static_cast<uint8_t>(
+        (static_cast<uint32_t>(warm) * 255U + range / 2U) / range);
+    return {red, 0, 0, 255};
 }
 
 inline RgbwColor rgbwColorFromHueSaturation(uint8_t hue_value, uint8_t saturation_value, uint8_t white)

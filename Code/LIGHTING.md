@@ -20,10 +20,29 @@ the selected order is saved across reboots. RGBW maps red to GPIO 19 and green
 to GPIO 18; GRBW swaps those channels. Blue and white are unchanged. The order
 applies immediately to static colors and effects.
 
+The same cluster has attribute `0x0001` (uint8, read/write/report), selecting
+the dedicated white LED's temperature: `0` warm white (2700 K, default),
+`1` neutral white (4000 K), or `2` cold white (6500 K). The selection is saved
+across reboots.
+
 Install the updated [Zigbee2MQTT converter](zigbee2mqtt_rgbw_controller.js)
-and re-interview the device. It exposes `lighting_effect`, `effect_speed`, and
-`led_status`, and `color_order` (RGBW or GRBW). Reporting requires the coordinator to bind and configure
-reporting, as the converter does during configuration.
+and re-interview the device after adding clusters. Then reconfigure the device
+in Zigbee2MQTT to run the converter's binding and reporting setup. For example,
+publish `{"id":"DEVICE_NAME"}` to `zigbee2mqtt/bridge/request/device/configure`
+and check the corresponding response for errors. The converter exposes
+`lighting_effect`, `effect_speed`, `led_status`, `color_order` (RGBW or
+GRBW), and `white_led_temperature` (`warm_white`, `neutral_white`, or
+`cold_white`). The standard light effect control is disabled; use `lighting_effect`
+for the custom effects. Effect reports require a binding from endpoint 10, cluster `0xFC01`,
+to the coordinator. If the firmware logs `bindings=0`, rerun configuration and
+check the Zigbee2MQTT response.
+
+Color-temperature mode uses the white channel alone at its selected preset.
+Cooler settings add blue; warmer settings add red. The white channel stays
+at the requested brightness. This is an approximate, uncalibrated mix; actual
+color and brightness depend on the LEDs.
+Temperature controls the white channel in this mode, while the separate
+white-level setting applies in RGB modes.
 
 Effects and speed are not persisted across reboots. Standard on/off and level
 commands continue to control effects. Changing color, color temperature, or
@@ -36,7 +55,9 @@ controls animation timing; higher is faster.
 Serial logs under `zigbee-rgbw` show effects-cluster initialization, effect
 and speed writes, rejected values, effect cancellation, and LED status updates.
 The `lighting` tag logs task startup, applied effect or speed changes, driver
-errors, and recovery. Animation frames are not logged.
+errors, and recovery. It also logs the logical, brightness-scaled RGBW values
+when a static state is applied, before the physical color-order mapping.
+Animation frames are not logged.
 
 The firmware build and host tests do not replace testing on the controller.
 Verify pairing, reporting, invalid writes, power/brightness behavior, and
@@ -60,4 +81,5 @@ The effects attribute regression test compiles
 
 The color-order storage test compiles `tests/color_order_storage_tests.cpp`
 and `components/zigbee/StateStorage.cpp` with include paths for
-`tests/color_order_stubs`, `components/hardware`, and `components/zigbee`.
+`tests/color_order_stubs`, `components/hardware`, `components/lighting/color`,
+and `components/zigbee`.

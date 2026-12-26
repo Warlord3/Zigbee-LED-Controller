@@ -14,6 +14,7 @@ int main()
 
     LightingState state{};
     assert(state.color_order == ColorOrder::Grbw);
+    assert(state.white_temperature == WhiteTemperature::Warm);
     state.on = true;
     state.color_mode = LightingColorMode::HueSaturation;
     state.hue = 0;
@@ -24,12 +25,99 @@ int main()
     RgbwColor color = lightingRender(state, 0);
     assert(color.red == 255 && color.green == 0 && color.blue == 0 && color.white == 100);
     state.color_mode = LightingColorMode::Temperature;
-    state.temperature = 500;
-    const RgbwColor warm = rgbwColorFromMireds(500, 100);
+    assert(whiteTemperatureMireds(WhiteTemperature::Warm) == 370);
+    assert(whiteTemperatureMireds(WhiteTemperature::Neutral) == 250);
+    assert(whiteTemperatureMireds(WhiteTemperature::Cold) == 154);
+    const WhiteTemperature presets[] = {WhiteTemperature::Warm, WhiteTemperature::Neutral, WhiteTemperature::Cold};
+    const uint8_t levels[] = {0, 127, 254};
+    for (const WhiteTemperature preset : presets)
+    {
+        state.white_temperature = preset;
+        state.temperature = whiteTemperatureMireds(preset);
+        color = lightingRender(state, 0);
+        assert(color.red == 0 && color.green == 0 && color.blue == 0 && color.white == 255);
+        state.temperature = kMinColorTemperatureMireds;
+        color = lightingRender(state, 0);
+        assert(color.red == 0 && color.green == 0 && color.blue > 0 && color.white == 255);
+        state.temperature = kMaxColorTemperatureMireds;
+        color = lightingRender(state, 0);
+        assert(color.red == 255 && color.green == 0 && color.blue == 0 && color.white == 255);
+        for (const uint8_t level : levels)
+        {
+            state.level = level;
+            for (uint16_t temperature = kMinColorTemperatureMireds;
+                 temperature <= kMaxColorTemperatureMireds; ++temperature)
+            {
+                state.temperature = temperature;
+                color = lightingRender(state, 0);
+                assert(color.white == static_cast<uint16_t>(255U * level) / 254U);
+            }
+        }
+        state.level = 254;
+    }
+    state.temperature = 250;
+    state.white_temperature = WhiteTemperature::Warm;
     color = lightingRender(state, 0);
-    assert(color.red == warm.red && color.green == warm.green &&
-           color.blue == warm.blue && color.white == warm.white);
+    assert(color.white == 255 && color.blue > 0 && color.red == 0 && color.green == 0);
+    state.white_temperature = WhiteTemperature::Neutral;
+    color = lightingRender(state, 0);
+    assert(color.white == 255 && color.blue == 0 && color.red == 0 && color.green == 0);
+    state.white_temperature = WhiteTemperature::Cold;
+    color = lightingRender(state, 0);
+    assert(color.white == 255 && color.red > 0 && color.green == 0 && color.blue == 0);
+    state.temperature = 153;
+    color = lightingRender(state, 0);
+    assert(color.white == 255 && color.blue <= 1);
+    state.white_temperature = WhiteTemperature::Warm;
+    state.temperature = 435;
+    const RgbwColor middle = lightingRender(state, 0);
+    assert(middle.red > 0 && middle.green == 0 && middle.blue == 0 && middle.white == 255);
+    state.white = 0;
+    color = lightingRender(state, 0);
+    assert(color.red == middle.red && color.green == middle.green &&
+           color.blue == middle.blue && color.white == middle.white);
+    state.on = false;
+    color = lightingRender(state, 0);
+    assert(color.red == 0 && color.green == 0 && color.blue == 0 && color.white == 0);
+    state.on = true;
+    state.effect = LightingEffect::Breathing;
+    color = lightingRender(state, 500);
+    assert(color.red == middle.red && color.green == middle.green &&
+           color.blue == middle.blue && color.white == middle.white);
+    state.effect = LightingEffect::Static;
+    state.level = 127;
+    color = lightingRender(state, 0);
+    assert(color.red == middle.red / 2 && color.green == middle.green / 2 &&
+           color.blue == middle.blue / 2 && color.white == middle.white / 2);
+    state.level = 254;
+    state.temperature = kMaxColorTemperatureMireds;
+    color = lightingRender(state, 0);
+    assert(color.red == 255 && color.green == 0 && color.blue == 0 && color.white == 255);
+    state.temperature = 0;
+    color = lightingRender(state, 0);
+    assert(color.red == 0 && color.green == 0 && color.blue > 0 && color.white == 255);
+    state.temperature = UINT16_MAX;
+    color = lightingRender(state, 0);
+    assert(color.red == 255 && color.white == 255);
+    state.temperature = 400;
+    const RgbwColor warm400 = lightingRender(state, 0);
+    state.temperature = 500;
+    const RgbwColor warm500 = lightingRender(state, 0);
+    assert(warm500.red > warm400.red && warm400.red > 0);
+    assert(warm400.green == 0 && warm500.green == 0 && warm400.blue == 0 && warm500.blue == 0);
+    assert(warm400.white == 255 && warm500.white == 255);
+    uint8_t previous_red = 0;
+    for (uint16_t temperature = kMinColorTemperatureMireds;
+         temperature <= kMaxColorTemperatureMireds; ++temperature)
+    {
+        state.temperature = temperature;
+        color = lightingRender(state, 0);
+        assert(color.red >= previous_red && color.white == 255);
+        previous_red = color.red;
+    }
+    assert(!validWhiteTemperature(3) && !validWhiteTemperature(255));
     state.color_mode = LightingColorMode::HueSaturation;
+    state.white = 100;
     state.level = 127;
     color = lightingRender(state, 0);
     assert(color.red == 127 && color.white == 50);
@@ -55,7 +143,7 @@ int main()
     assert(color.red == 255 && color.white == 100);
     state.effect = LightingEffect::Fire;
     color = lightingRender(state, 500);
-    assert(color.red >= 160 && color.red <= 254 && color.green == color.red / 3);
+    assert(color.red >= 160 && color.red <= 254 && color.green > 0 && color.green * 6 < color.red);
     assert(color.blue == 0 && color.white == 0);
     output = colorForOutput(color, ColorOrder::Grbw);
     assert(output.red == color.green && output.green == color.red);

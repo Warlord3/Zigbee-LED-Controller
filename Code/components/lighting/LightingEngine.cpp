@@ -50,7 +50,7 @@ RgbwColor lightingRender(const LightingState &state, uint32_t elapsed_ms)
         color = rgbwColorFromHueSaturation(state.hue, state.saturation, state.white);
         break;
     case LightingColorMode::Temperature:
-        color = rgbwColorFromMireds(state.temperature, state.white);
+        color = rgbwTemperatureMix(state.temperature, state.white_temperature);
         break;
     }
 
@@ -75,7 +75,7 @@ RgbwColor lightingRender(const LightingState &state, uint32_t elapsed_ms)
         sample ^= sample >> 17;
         sample ^= sample << 5;
         const uint8_t flicker = static_cast<uint8_t>(160U + sample % 95U);
-        color = {flicker, static_cast<uint8_t>(flicker / 3U), 0, 0};
+        color = {flicker, static_cast<uint8_t>(flicker / 8U), 0, 0};
     }
 
     const uint16_t level = state.on ? state.level : 0;
