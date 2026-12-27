@@ -598,7 +598,7 @@
       "netlist": "",
       "plot": "",
       "specctra_dsn": "",
-      "step": "",
+      "step": "../Enclosure/ZigbeeLedController.step",
       "vrml": ""
     },
     "page_layout_descr_file": ""

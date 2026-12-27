@@ -747,15 +747,15 @@
 			(uuid "79be30e7-94d1-4519-a273-c39cfd3ab157")
 		)
 		(embedded_fonts no)
-		(model "${KICAD10_3DMODEL_DIR}/TerminalBlock_CUI.3dshapes/TerminalBlock_CUI_TB007-508-05_1x05_P5.08mm_Horizontal.step"
+		(model "${KIPRJMOD}/KicadLibrary/3D Models/DG500-5.08-05P.stp"
 			(offset
-				(xyz 0 0 0)
+				(xyz 10.2 0 0)
 			)
 			(scale
 				(xyz 1 1 1)
 			)
 			(rotate
-				(xyz 0 0 0)
+				(xyz -0 -0 -0)
 			)
 		)
 	)
@@ -3745,15 +3745,15 @@
 			(uuid "eccb664c-b2b0-4204-aa1b-af0f06c3cd8d")
 		)
 		(embedded_fonts no)
-		(model "${KICAD10_3DMODEL_DIR}/Connector_USB.3dshapes/USB_C_Receptacle_G-Switch_GT-USB-7010ASV.step"
+		(model "${KIPRJMOD}/KicadLibrary/3D Models/GT-USB-7010B--3DModel-STEP-269445.STEP"
 			(offset
-				(xyz 0 0 0)
+				(xyz 0 -1 0)
 			)
 			(scale
 				(xyz 1 1 1)
 			)
 			(rotate
-				(xyz 0 0 0)
+				(xyz -90 -0 -0)
 			)
 		)
 	)
@@ -6307,7 +6307,7 @@
 		(descr "terminal block MaiXu MX126-5.0-02P, 2 pins, pitch 5mm, size 10.5x7.8mm, drill diameter 1.3mm, pad diameter 2.8mm, https://www.lcsc.com/datasheet/lcsc_datasheet_2309150913_MAX-MX126-5-0-03P-GN01-Cu-S-A_C5188435.pdf")
 		(tags "THT terminal block MaiXu MX126-5.0-02P pitch 5mm size 10.5x7.8mm drill 1.3mm pad 2.8mm")
 		(property "Reference" "J2"
-			(at -4.28 -0.2623 180)
+			(at -4.28 -0.2623 0)
 			(layer "F.SilkS")
 			(uuid "6772b3c7-186f-4eb8-8fa5-28280bfefa2a")
 			(effects
@@ -6741,15 +6741,15 @@
 			(uuid "a2b1be04-2eae-4949-b0ce-93c16dbc944e")
 		)
 		(embedded_fonts no)
-		(model "${KICAD10_3DMODEL_DIR}/TerminalBlock.3dshapes/TerminalBlock_MaiXu_MX126-5.0-02P_1x02_P5.00mm.step"
+		(model "${KIPRJMOD}/KicadLibrary/3D Models/DG500-5.08-02P.stp"
 			(offset
-				(xyz 0 0 0)
+				(xyz 2.5 0 0)
 			)
 			(scale
 				(xyz 1 1 1)
 			)
 			(rotate
-				(xyz 0 0 0)
+				(xyz -0 -0 -0)
 			)
 		)
 	)
