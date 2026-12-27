@@ -1,0 +1,14 @@
+{
+    "servers": {
+        "solidcraft": {
+            "type": "stdio",
+            "command": "uvx",
+            "args": [
+                "solidcraft",
+                "mcp",
+                "--allow-path",
+                "${workspaceFolder}"
+            ]
+        }
+    }
+}
