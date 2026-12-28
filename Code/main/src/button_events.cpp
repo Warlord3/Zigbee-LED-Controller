@@ -44,7 +44,7 @@ void ButtonEvents::update(uint32_t now_ms, bool pressed)
         }
     }
 
-    if (stable_pressed_ && !long_press_emitted_ &&
+    if (stable_pressed_ && raw_pressed_ && !long_press_emitted_ &&
         static_cast<uint32_t>(now_ms - pressed_at_) >= timing_.long_press_ms) {
         if (second_press_active_) {
             emit(ButtonEvent::SinglePress);

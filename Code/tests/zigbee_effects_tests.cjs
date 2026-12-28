@@ -5,20 +5,27 @@ const vm = require('node:vm');
 async function main() {
     let lightOptions;
     const extension = {
-        deviceAddCustomCluster: (name, definition) => ({name, definition}),
-        light: (options) => { lightOptions = options; return {}; },
+        deviceAddCustomCluster: (name, definition) => ({
+            isModernExtend: true, configure: [(device) => device.addCustomCluster(name, definition)],
+        }),
+        light: (options) => { lightOptions = options; return {isModernExtend: true}; },
     };
     const expose = () => ({
         withValueMin() { return this; },
         withValueMax() { return this; },
         withValueStep() { return this; },
         withDescription() { return this; },
+        withCategory(category) { this.category = category; return this; },
     });
     const modules = {
         'zigbee-herdsman-converters/lib/modernExtend': extension,
         'zigbee-herdsman-converters/lib/exposes': {
-            presets: {enum: expose, numeric: expose},
-            access: {ALL: 7, STATE_GET: 5},
+            presets: {
+                enum: (name, access, values) => Object.assign(expose(), {name, access, values}),
+                numeric: (name, access) => Object.assign(expose(), {name, access}),
+                action: (values) => ({type: 'action', values}),
+            },
+            access: {ALL: 7, STATE: 1, STATE_GET: 5},
         },
         'zigbee-herdsman': {Zcl: {DataType: {UINT8: 0x20, UINT32: 0x23}}},
     };
@@ -35,6 +42,24 @@ async function main() {
     const definition = module.namespace.default;
     assert.equal(lightOptions.effect, false);
     assert.equal(lightOptions.colorTemp.startup, false);
+    for (const name of ['color_order', 'white_led_temperature']) {
+        const setting = definition.exposes.find((item) => item.name === name);
+        assert.ok(setting);
+        assert.equal(setting.access, 7);
+        assert.equal(setting.category, 'config');
+    }
+    assert.equal(definition.exposes.some((item) => item.name === 'led_status'), false);
+    for (const button of [1, 2]) {
+        const sensor = definition.exposes.find((item) => item.name === `button_${button}_action`);
+        assert.ok(sensor);
+        assert.equal(sensor.access, 1);
+        assert.deepEqual(sensor.values, ['single', 'double', 'long']);
+    }
+    assert.deepEqual(definition.exposes.at(-1), {
+        type: 'action',
+        values: ['button_1_single', 'button_1_double', 'button_1_long',
+            'button_2_single', 'button_2_double', 'button_2_long'],
+    });
     const to = definition.toZigbee[0];
     const from = definition.fromZigbee[0];
     const writes = [];
@@ -61,6 +86,7 @@ async function main() {
 
     const colorOrderTo = definition.toZigbee[1];
     const colorOrderFrom = definition.fromZigbee[1];
+    const buttonEventsFrom = definition.fromZigbee[2];
     await colorOrderTo.convertSet(entity, 'color_order', 'RGBW');
     assert.equal(writes[2].cluster, 'rgbwColorOrder');
     assert.equal(writes[2].data.colorOrder, 0);
@@ -82,6 +108,32 @@ async function main() {
     await colorOrderTo.convertGet(entity, 'white_led_temperature');
     assert.equal(reads[2].attributes[0], 'whiteTemperature');
     assert.equal(colorOrderFrom.convert(null, {data: {whiteTemperature: 3}}).white_led_temperature, undefined);
+    for (const button of [1, 2]) {
+        for (const [index, event] of ['single', 'double', 'long'].entries()) {
+            const result = buttonEventsFrom.convert(null, {data: {[`button${button}Event`]: index + 1}});
+            assert.equal(result.action, `button_${button}_${event}`);
+            assert.equal(result[`button_${button}_action`], event);
+            assert.equal(result[`button_${3 - button}_action`], undefined);
+        }
+    }
+    assert.deepEqual(buttonEventsFrom.convert(null, {data: {button1Event: 4}}), {});
+    assert.deepEqual(buttonEventsFrom.convert(null, {data: {button2Event: 0}}), {});
+
+    const announcementReads = [];
+    const announcedDevice = {
+        getEndpoint: (id) => {
+            assert.equal(id, 10);
+            return {read: async (...args) => announcementReads.push(args)};
+        },
+    };
+    await definition.onEvent({type: 'start', data: {device: announcedDevice}});
+    assert.equal(announcementReads.length, 0);
+    await definition.onEvent({type: 'deviceAnnounce', data: {device: announcedDevice}});
+    assert.deepEqual(announcementReads, [['genOnOff', ['onOff']]]);
+    await assert.rejects(() => definition.onEvent({
+        type: 'deviceAnnounce',
+        data: {device: {getEndpoint: () => ({read: async () => { throw new Error('read failed'); }})}},
+    }), /read failed/);
 
     const sceneTo = definition.toZigbee[2];
     const commands = [];
@@ -98,20 +150,30 @@ async function main() {
     await assert.rejects(() => sceneTo.convertSet(sceneEntity, 'scene_recall_with_transition', {ID: 1, transition: 6553.5}));
     await assert.rejects(() => sceneTo.convertSet(sceneEntity, 'scene_recall_with_transition', null));
 
-    const configured = [];
-    const endpoint = {
-        bind: async (...args) => configured.push(['bind', ...args]),
-        configureReporting: async (...args) => configured.push(['report', ...args]),
-        read: async (...args) => configured.push(['read', ...args]),
-    };
-    await definition.configure({getEndpoint: (id) => {
-        assert.equal(id, 10);
-        return endpoint;
-    }}, {});
-    assert.deepEqual(configured.map((entry) => entry[0]), ['bind', 'report', 'read', 'bind', 'report', 'read']);
-    assert.equal(configured[3][1], 'rgbwColorOrder');
-    assert.equal(configured[4][2][1].attribute, 'whiteTemperature');
-    assert.equal(configured[5][2][1], 'whiteTemperature');
+    for (const cachedClusters of [[], ['rgbwEffects', 'rgbwColorOrder']]) {
+        const registered = new Map(cachedClusters.map((name) => [name, {}]));
+        const configured = [];
+        const checkCluster = (name) => assert.ok(registered.has(name), `Unregistered cluster: ${name}`);
+        const endpoint = {
+            bind: async (...args) => { checkCluster(args[0]); configured.push(['bind', ...args]); },
+            configureReporting: async (...args) => { checkCluster(args[0]); configured.push(['report', ...args]); },
+            read: async (...args) => { checkCluster(args[0]); configured.push(['read', ...args]); },
+        };
+        const device = {
+            addCustomCluster: (name, clusterDefinition) => registered.set(name, clusterDefinition),
+            getEndpoint: (id) => { assert.equal(id, 10); return endpoint; },
+        };
+        const configureFunctions = [
+            ...(definition.configure ? [definition.configure] : []),
+            ...definition.extend.flatMap((item) => item.configure ?? []),
+        ];
+        for (const configure of configureFunctions) await configure(device, {});
+        assert.deepEqual(configured.map((entry) => entry[0]), ['bind', 'report', 'read', 'bind', 'report', 'read', 'bind']);
+        assert.equal(configured[3][1], 'rgbwColorOrder');
+        assert.equal(configured[4][2][1].attribute, 'whiteTemperature');
+        assert.equal(configured[5][2][1], 'whiteTemperature');
+        assert.equal(configured[6][1], 'rgbwButtonEvents');
+    }
 }
 
 main().catch((error) => {

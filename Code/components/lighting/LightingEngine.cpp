@@ -54,8 +54,9 @@ RgbwColor lightingRender(const LightingState &state, uint32_t elapsed_ms)
         break;
     }
 
-    // Speed 1..255 maps to a cycle from approximately 10 seconds to 1 second.
-    const uint32_t period = 10000U - (static_cast<uint32_t>(state.speed - 1U) * 9000U / 254U);
+    // Speed 1..255 maps to a cycle from 30 seconds to 1 second.
+    const uint8_t normalized_speed = state.speed == 0 ? 1U : state.speed;
+    const uint32_t period = 30000U - (static_cast<uint32_t>(normalized_speed - 1U) * 29000U / 254U);
     const uint32_t phase = elapsed_ms % period;
     if (state.effect == LightingEffect::Rainbow)
     {
@@ -93,4 +94,22 @@ RgbwColor lightingBlend(const RgbwColor &from, const RgbwColor &to, uint32_t ela
     };
     return {blend(from.red, to.red), blend(from.green, to.green),
             blend(from.blue, to.blue), blend(from.white, to.white)};
+}
+
+bool lightingRenderNetworkIndicator(LightingNetworkIndicator indicator, uint32_t elapsed_ms, RgbwColor &color)
+{
+    if (indicator == LightingNetworkIndicator::Searching)
+    {
+        constexpr uint32_t half_period_ms = 1000;
+        const uint32_t phase = elapsed_ms % (2 * half_period_ms);
+        const uint32_t brightness = (phase <= half_period_ms ? phase : 2 * half_period_ms - phase) * 255U / half_period_ms;
+        color = {0, 0, static_cast<uint8_t>(brightness), 0};
+        return true;
+    }
+    if (indicator == LightingNetworkIndicator::Joined && elapsed_ms < 2000)
+    {
+        color = {0, 255, 0, 0};
+        return true;
+    }
+    return false;
 }

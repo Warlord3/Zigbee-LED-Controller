@@ -149,6 +149,30 @@ static void testSecondLongPressKeepsFirstSingleEvent()
     assert(events[1].event == ButtonEvent::LongPress);
 }
 
+static void testNetworkResetLongPressTiming()
+{
+    const ButtonTiming timing{30, 350, 3000};
+    std::vector<EventRecord> events;
+    ButtonEvents button(0, timing, recordEvent, &events);
+
+    button.update(0, true);
+    button.update(30, true);
+    button.update(3029, true);
+    assert(events.empty());
+    button.update(3030, false);
+    button.update(3060, false);
+    button.update(3410, false);
+    assert(events.size() == 1 && events[0].event == ButtonEvent::SinglePress);
+
+    button.update(4000, true);
+    button.update(4030, true);
+    button.update(7029, true);
+    assert(events.size() == 1);
+    button.update(7030, true);
+    button.update(8000, true);
+    assert(events.size() == 2 && events[1].event == ButtonEvent::LongPress);
+}
+
 static std::vector<uint8_t> otaImage()
 {
     std::vector<uint8_t> data(66, 0);
@@ -227,6 +251,7 @@ int main(int argc, char **argv)
     testHueSaturationColorMapping();
     testSingleDoubleLongAndBounce();
     testSecondLongPressKeepsFirstSingleEvent();
+    testNetworkResetLongPressTiming();
     testOtaImageFragments();
     testOtaImageRejectsInvalidData();
     testZigbeeFirmwareVersion();

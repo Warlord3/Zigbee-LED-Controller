@@ -11,6 +11,7 @@
 #include "esp_check.h"
 #include "esp_log.h"
 #include "esp_mac.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -22,6 +23,7 @@
 #include "ezbee/aps.h"
 #include "ezbee/zha.h"
 #include "ezbee/zcl/zcl_reporting.h"
+#include "ezbee/zdo/zdo_dev_srv_disc.h"
 
 namespace
 {
@@ -94,6 +96,7 @@ namespace
     constexpr uint32_t kAllZigbeeChannels = 0x00000800U;
     constexpr uint8_t kMinimumJoinLqi = 30;
     constexpr uint64_t kSteeringRetryDelayUs = 1000000;
+    constexpr uint64_t kLeaveRestartDelayUs = 1000000;
 
     bool s_power_on = false;
     uint8_t s_startup_on_off = EZB_ZCL_ON_OFF_START_UP_ON_OFF_SET_PREVIOUS_ON_OFF;
@@ -110,9 +113,13 @@ namespace
     uint8_t s_color_order = static_cast<uint8_t>(ColorOrder::Grbw);
     uint8_t s_white_temperature = static_cast<uint8_t>(WhiteTemperature::Warm);
     uint32_t s_led_status = 0;
+    uint8_t s_button1_event = 0;
+    uint8_t s_button2_event = 0;
     ezb_zcl_cluster_desc_t s_color_control_cluster = nullptr;
     EffectsAttributeWriter s_effects_writer(kLightEndpoint);
     esp_timer_handle_t s_steering_retry_timer = nullptr;
+    esp_timer_handle_t s_leave_restart_timer = nullptr;
+    bool s_local_leave_pending = false;
     bool s_scene_update = false;
     const LightingState *s_scene_target = nullptr;
 
@@ -120,10 +127,14 @@ namespace
     {
         switch (static_cast<LightingEffect>(effect))
         {
-        case LightingEffect::Static: return "static";
-        case LightingEffect::Rainbow: return "rainbow";
-        case LightingEffect::Breathing: return "breathing";
-        case LightingEffect::Fire: return "fire";
+        case LightingEffect::Static:
+            return "static";
+        case LightingEffect::Rainbow:
+            return "rainbow";
+        case LightingEffect::Breathing:
+            return "breathing";
+        case LightingEffect::Fire:
+            return "fire";
         }
         return "unknown";
     }
@@ -176,8 +187,8 @@ namespace
                     ++binding_count;
             }
             const bool reporting_info_present = ezb_zcl_reporting_info_find(
-                kLightEndpoint, kEffectsClusterId, EZB_ZCL_CLUSTER_SERVER,
-                kEffectAttributeId, EZB_ZCL_STD_MANUF_CODE) != EZB_ZCL_INVALID_REPORTING_INFO;
+                                                    kLightEndpoint, kEffectsClusterId, EZB_ZCL_CLUSTER_SERVER,
+                                                    kEffectAttributeId, EZB_ZCL_STD_MANUF_CODE) != EZB_ZCL_INVALID_REPORTING_INFO;
             ESP_LOGE(kTag, "Failed to report static effect: %s (Zigbee error=%d, bindings=%u, reporting_info=%s)",
                      esp_err_to_name(esp_zigbee_err_to_esp(report_err)), report_err, binding_count,
                      reporting_info_present ? "present" : "missing");
@@ -226,8 +237,8 @@ namespace
         state.temperature = s_color_temperature_mireds;
         state.white_temperature = static_cast<WhiteTemperature>(s_white_temperature);
         state.color_mode = s_use_color_temperature ? LightingColorMode::Temperature
-                           : s_use_hue_saturation ? LightingColorMode::HueSaturation
-                                                  : LightingColorMode::Xy;
+                           : s_use_hue_saturation  ? LightingColorMode::HueSaturation
+                                                   : LightingColorMode::Xy;
         state.effect = static_cast<LightingEffect>(s_effect);
         state.speed = s_effect_speed;
         state.color_order = static_cast<ColorOrder>(s_color_order);
@@ -407,6 +418,49 @@ namespace
         ESP_ERROR_CHECK(esp_zigbee_err_to_esp(ezb_zcl_custom_cluster_handlers_register(&handlers)));
         ESP_LOGI(kTag, "Color-order cluster 0x%04x initialized on endpoint %u",
                  static_cast<unsigned>(kColorOrderClusterId), static_cast<unsigned>(endpoint));
+    }
+
+    void buttonEventsClusterInit(uint8_t endpoint)
+    {
+        ESP_LOGI(kTag, "Button events cluster 0x%04x initialized on endpoint %u",
+                 static_cast<unsigned>(kButtonEventsClusterId), static_cast<unsigned>(endpoint));
+    }
+
+    void reportButtonEventTask(void *context)
+    {
+        const uintptr_t payload = reinterpret_cast<uintptr_t>(context);
+        const uint8_t button_index = static_cast<uint8_t>(payload >> 8);
+        uint8_t event_value = static_cast<uint8_t>(payload);
+        if (button_index >= 2 || event_value < 1 || event_value > 3)
+        {
+            ESP_LOGE(kTag, "Invalid queued button event payload: 0x%lx",
+                     static_cast<unsigned long>(payload));
+            return;
+        }
+        const uint16_t attribute = button_index == 0 ? kButton1EventAttributeId : kButton2EventAttributeId;
+        const ezb_zcl_status_t status = ezb_zcl_set_attr_value(
+            kLightEndpoint, kButtonEventsClusterId, EZB_ZCL_CLUSTER_SERVER, attribute,
+            EZB_ZCL_STD_MANUF_CODE, &event_value, false);
+        if (status != EZB_ZCL_STATUS_SUCCESS)
+        {
+            ESP_LOGE(kTag, "Failed to update button %u event attribute: ZCL status=0x%02x",
+                     static_cast<unsigned>(button_index + 1), static_cast<unsigned>(status));
+            return;
+        }
+
+        ezb_zcl_report_attr_cmd_t command{};
+        command.cmd_ctrl.dst_addr.addr_mode = EZB_ADDR_MODE_NONE;
+        command.cmd_ctrl.src_ep = kLightEndpoint;
+        command.cmd_ctrl.cluster_id = kButtonEventsClusterId;
+        command.cmd_ctrl.fc.direction = EZB_ZCL_CMD_DIRECTION_TO_CLI;
+        command.payload.attr_id = attribute;
+        const ezb_err_t err = ezb_zcl_report_attr_cmd_req(&command);
+        if (err != EZB_ERR_NONE)
+            ESP_LOGE(kTag, "Failed to report button %u event: %d",
+                     static_cast<unsigned>(button_index + 1), err);
+        else
+            ESP_LOGI(kTag, "Reported button %u event=%u",
+                     static_cast<unsigned>(button_index + 1), static_cast<unsigned>(event_value));
     }
 
     esp_err_t loadStartupState()
@@ -750,7 +804,6 @@ namespace
                 message->out.result = EZB_ZCL_STATUS_FAIL;
             }
         }
-
     }
 
     void handleColorModeChange(ezb_zcl_color_control_color_mode_change_message_t *message)
@@ -1108,19 +1161,79 @@ namespace
         }
     }
 
+    void setNetworkIndicator(LightingNetworkIndicator indicator)
+    {
+        const esp_err_t err = lightingTaskSetNetworkIndicator(indicator);
+        if (err != ESP_OK)
+            ESP_LOGE(kTag, "Failed to update network indicator: %s", esp_err_to_name(err));
+    }
+
     void startCommissioning(ezb_bdb_comm_mode_mask_t mode_mask)
     {
+        if (s_local_leave_pending)
+            return;
         const ezb_err_t zigbee_err = ezb_bdb_start_top_level_commissioning(mode_mask);
         if (zigbee_err != EZB_ERR_NONE)
         {
             const esp_err_t err = esp_zigbee_err_to_esp(zigbee_err);
             ESP_LOGE(kTag, "Failed to start commissioning: %s", esp_err_to_name(err));
+            if (mode_mask & EZB_BDB_MODE_NETWORK_STEERING)
+                setNetworkIndicator(LightingNetworkIndicator::None);
+        }
+        else if (mode_mask & EZB_BDB_MODE_NETWORK_STEERING)
+            setNetworkIndicator(LightingNetworkIndicator::Searching);
+    }
+
+    void startupAnnouncementComplete(const ezb_zdo_device_annce_req_result_t *result, void *)
+    {
+        if (result == nullptr)
+        {
+            ESP_LOGE(kTag, "Startup device announcement returned no result");
+        }
+        else if (result->error != EZB_ERR_NONE)
+        {
+            ESP_LOGE(kTag, "Startup device announcement failed: %d", static_cast<int>(result->error));
+        }
+        else
+        {
+            ESP_LOGI(kTag, "Startup device announcement sent");
+        }
+    }
+
+    void announceStartup()
+    {
+        static const ezb_zdo_device_annce_req_t request{startupAnnouncementComplete, nullptr};
+        const ezb_err_t err = ezb_zdo_device_annce_req(&request);
+        if (err != EZB_ERR_NONE)
+        {
+            ESP_LOGE(kTag, "Failed to request startup device announcement: %d", static_cast<int>(err));
         }
     }
 
     void commissioningRetryTask(void *)
     {
-        startCommissioning(EZB_BDB_MODE_NETWORK_STEERING);
+        if (!ezb_bdb_dev_joined())
+            startCommissioning(EZB_BDB_MODE_NETWORK_STEERING);
+    }
+
+    void leaveNetworkTask(void *)
+    {
+        if (s_local_leave_pending)
+            return;
+        if (!ezb_bdb_dev_joined())
+        {
+            ESP_LOGI(kTag, "Ignoring network reset: device is not joined");
+            return;
+        }
+        ESP_LOGI(kTag, "Leaving Zigbee network");
+        s_local_leave_pending = true;
+        ezb_bdb_reset_via_local_action();
+    }
+
+    void leaveRestartTimer(void *)
+    {
+        ESP_LOGI(kTag, "Restarting after Zigbee network reset");
+        esp_restart();
     }
 
     bool appSignalHandler(const ezb_app_signal_t *signal);
@@ -1131,6 +1244,7 @@ namespace
         if (err != ESP_OK)
         {
             ESP_LOGE(kTag, "Failed to queue network steering retry: %s", esp_err_to_name(err));
+            setNetworkIndicator(LightingNetworkIndicator::None);
         }
     }
 
@@ -1142,6 +1256,7 @@ namespace
             if (err != ESP_OK)
             {
                 ESP_LOGE(kTag, "Failed to schedule network steering retry: %s", esp_err_to_name(err));
+                setNetworkIndicator(LightingNetworkIndicator::None);
             }
         }
     }
@@ -1200,6 +1315,21 @@ namespace
         ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(zigbee_err), kTag, "Failed to add white temperature attribute");
         zigbee_err = ezb_af_endpoint_add_cluster_desc(light_endpoint, order_cluster);
         ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(zigbee_err), kTag, "Failed to add color-order cluster");
+        const ezb_zcl_custom_cluster_config_t button_events_config{kButtonEventsClusterId, buttonEventsClusterInit, nullptr};
+        ezb_zcl_cluster_desc_t button_events_cluster =
+            ezb_zcl_custom_create_cluster_desc(&button_events_config, EZB_ZCL_CLUSTER_SERVER);
+        ESP_RETURN_ON_FALSE(button_events_cluster != nullptr, ESP_ERR_NO_MEM, kTag,
+                            "Failed to create button events cluster");
+        zigbee_err = ezb_zcl_custom_cluster_desc_add_attr(
+            button_events_cluster, kButton1EventAttributeId, EZB_ZCL_ATTR_TYPE_UINT8,
+            EZB_ZCL_ATTR_ACCESS_READ_ONLY | EZB_ZCL_ATTR_ACCESS_REPORTING, &s_button1_event);
+        ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(zigbee_err), kTag, "Failed to add button 1 event attribute");
+        zigbee_err = ezb_zcl_custom_cluster_desc_add_attr(
+            button_events_cluster, kButton2EventAttributeId, EZB_ZCL_ATTR_TYPE_UINT8,
+            EZB_ZCL_ATTR_ACCESS_READ_ONLY | EZB_ZCL_ATTR_ACCESS_REPORTING, &s_button2_event);
+        ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(zigbee_err), kTag, "Failed to add button 2 event attribute");
+        zigbee_err = ezb_af_endpoint_add_cluster_desc(light_endpoint, button_events_cluster);
+        ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(zigbee_err), kTag, "Failed to add button events cluster");
         ezb_zcl_cluster_desc_t on_off_cluster =
             ezb_af_endpoint_get_cluster_desc(light_endpoint, EZB_ZCL_CLUSTER_ID_ON_OFF, EZB_ZCL_CLUSTER_SERVER);
         ESP_RETURN_ON_FALSE(on_off_cluster != nullptr, ESP_ERR_INVALID_STATE, kTag,
@@ -1318,6 +1448,10 @@ namespace
                 {
                     startCommissioning(EZB_BDB_MODE_NETWORK_STEERING);
                 }
+                else if (type == EZB_BDB_SIGNAL_DEVICE_REBOOT)
+                {
+                    announceStartup();
+                }
             }
             else
             {
@@ -1342,6 +1476,7 @@ namespace
             {
             case EZB_BDB_STATUS_SUCCESS:
                 ESP_LOGI(kTag, "Successfully joined Zigbee network");
+                setNetworkIndicator(LightingNetworkIndicator::Joined);
                 break;
 
             case EZB_BDB_STATUS_NO_NETWORK:
@@ -1362,6 +1497,23 @@ namespace
                 break;
             }
 
+            return true;
+        }
+        case EZB_ZDO_SIGNAL_LEAVE:
+        {
+            if (!s_local_leave_pending)
+                return false;
+            const auto *params = static_cast<const ezb_zdo_signal_leave_params_t *>(
+                ezb_app_signal_get_params(signal));
+            if (params == nullptr || params->leave_type != EZB_ZDO_LEAVE_TYPE_RESET)
+            {
+                ESP_LOGE(kTag, "Unexpected Zigbee leave signal during network reset");
+                return false;
+            }
+            ESP_LOGI(kTag, "Zigbee network reset complete; restarting in 1 second");
+            const esp_err_t err = esp_timer_start_once(s_leave_restart_timer, kLeaveRestartDelayUs);
+            if (err != ESP_OK)
+                ESP_LOGE(kTag, "Failed to schedule restart after network reset: %s", esp_err_to_name(err));
             return true;
         }
         default:
@@ -1401,6 +1553,59 @@ esp_err_t zigbee_app_start()
     ESP_RETURN_ON_ERROR(esp_timer_create(&retry_timer_args, &s_steering_retry_timer), kTag,
                         "Failed to create commissioning retry timer");
 
+    const esp_timer_create_args_t leave_restart_timer_args{
+        .callback = leaveRestartTimer,
+        .arg = nullptr,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "zigbee_leave_restart",
+        .skip_unhandled_events = true,
+    };
+    ESP_RETURN_ON_ERROR(esp_timer_create(&leave_restart_timer_args, &s_leave_restart_timer), kTag,
+                        "Failed to create network reset restart timer");
+
     const BaseType_t result = xTaskCreate(zigbeeTask, "zigbee_main", 6144, nullptr, 5, nullptr);
     return result == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+void zigbee_leave_network()
+{
+    const esp_err_t err = esp_zigbee_task_queue_post(leaveNetworkTask, nullptr);
+    if (err != ESP_OK)
+        ESP_LOGE(kTag, "Failed to queue Zigbee network reset: %s", esp_err_to_name(err));
+}
+
+void zigbee_report_button_event(uint8_t button_index, ButtonEvent event)
+{
+    if (button_index >= 2)
+    {
+        ESP_LOGE(kTag, "Invalid button index for Zigbee event: %u", static_cast<unsigned>(button_index));
+        return;
+    }
+
+    uint8_t event_value = 0;
+    switch (event)
+    {
+    case ButtonEvent::SinglePress:
+        ESP_LOGI(kTag, "Single press detected");
+        event_value = 1;
+        break;
+    case ButtonEvent::DoublePress:
+        ESP_LOGI(kTag, "Double press detected");
+        event_value = 2;
+        break;
+    case ButtonEvent::LongPress:
+        ESP_LOGI(kTag, "Long press detected");
+        event_value = 3;
+        break;
+    default:
+        ESP_LOGE(kTag, "Invalid button event for Zigbee report: %u", static_cast<unsigned>(event));
+        return;
+    }
+
+    const uintptr_t payload = (static_cast<uintptr_t>(button_index) << 8) | event_value;
+    const esp_err_t err = esp_zigbee_task_queue_post(
+        reportButtonEventTask, reinterpret_cast<void *>(payload));
+    if (err != ESP_OK)
+        ESP_LOGE(kTag, "Failed to queue button %u event report: %s",
+                 static_cast<unsigned>(button_index + 1), esp_err_to_name(err));
 }

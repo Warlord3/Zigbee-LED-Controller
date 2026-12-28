@@ -4,6 +4,15 @@ The lighting task owns the PWM driver and renders the latest state received
 from Zigbee. Rapid changes can be coalesced; LED driver errors are logged and
 reported back to the Zigbee task. A successful Zigbee write confirms that a
 change was accepted, not that the hardware has already applied it.
+After a successful controller reboot and Zigbee network restart, the controller
+requests a device announcement. With the updated converter installed, that
+announcement prompts Zigbee2MQTT to read the restored on/off state from
+endpoint 10. Announcement failures are logged under `zigbee-rgbw`.
+
+During Zigbee network steering and retries, the RGBW output pulses blue. After
+a successful join, it turns green for 2 seconds, then returns to the latest
+light state. The indicator temporarily overrides the output even when the light
+is off, without changing its Zigbee state or saved settings.
 
 Light endpoint 10 also has custom cluster `0xFC01`:
 
@@ -24,6 +33,28 @@ the dedicated white LED's temperature: `0` warm white (2700 K, default),
 `1` neutral white (4000 K), or `2` cold white (6500 K). The selection is saved
 across reboots.
 
+The two active-high physical buttons on GPIO 16 and GPIO 17 use internal
+pull-downs and report events through endpoint 10's custom cluster `0xFC03`.
+Attributes `0x0000` and `0x0001` hold the latest
+event for buttons 1 and 2 respectively: `1` single press, `2` double press, and
+`3` long press. Zigbee2MQTT converts reports to `action` values
+`button_1_single`, `button_1_double`, `button_1_long`, `button_2_single`,
+`button_2_double`, and `button_2_long`. Reports require binding endpoint 10's
+cluster `0xFC03` to the coordinator; the converter configures this binding.
+
+GPIO 9 is an active-low network-reset button with an internal pull-up. Hold it
+for 3 seconds while joined to a Zigbee network to leave and clear Zigbee network
+data. The controller restarts 1 second after the leave completes; release the
+button before the restart because GPIO 9 is also a boot-strapping pin. A press
+while not joined has no effect.
+
+With Zigbee2MQTT Home Assistant discovery enabled, `button_1_action` and
+`button_2_action` are read-only sensors showing each button's last action
+(`single`, `double`, or `long`). Before the first event they are unknown,
+unless Zigbee2MQTT restores a cached action. Repeated identical actions do not
+change a sensor's state; use the existing MQTT action device triggers for
+automations that must respond to every press.
+
 The legacy white-level cluster `0xFC00` and its endpoint 11 have been removed.
 Clients using it must stop sending white-level writes.
 
@@ -32,9 +63,11 @@ and re-interview the device after endpoint or cluster changes. Then reconfigure 
 in Zigbee2MQTT to run the converter's binding and reporting setup. For example,
 publish `{"id":"DEVICE_NAME"}` to `zigbee2mqtt/bridge/request/device/configure`
 and check the corresponding response for errors. The converter exposes
-`lighting_effect`, `effect_speed`, `led_status`, `color_order` (RGBW or
+`lighting_effect`, `effect_speed`, `color_order` (RGBW or
 GRBW), and `white_led_temperature` (`warm_white`, `neutral_white`, or
-`cold_white`). The standard light effect control is disabled; use `lighting_effect`
+`cold_white`). Color order and white LED temperature appear under Configuration
+in Home Assistant. LED status remains available through the effects cluster and
+MQTT but is not exposed as a sensor. The standard light effect control is disabled; use `lighting_effect`
 for the custom effects. Effect reports require a binding from endpoint 10, cluster `0xFC01`,
 to the coordinator. If the firmware logs `bindings=0`, rerun configuration and
 check the Zigbee2MQTT response.
@@ -52,7 +85,8 @@ stops the effect, returns to static color, and reports the effect
 attribute to bound Zigbee clients. Rainbow cycles hue
 and keeps the white channel; breathing scales the current color and white
 channel; fire produces a flickering orange with the white channel off. Speed
-controls animation timing; higher is faster.
+1 uses a 30-second cycle and speed 255 uses a 1-second cycle; higher values
+are faster.
 
 ## Scenes
 

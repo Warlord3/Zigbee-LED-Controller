@@ -5,6 +5,23 @@
 
 int main()
 {
+    RgbwColor indicator{};
+    assert(!lightingRenderNetworkIndicator(LightingNetworkIndicator::None, 0, indicator));
+    assert(lightingRenderNetworkIndicator(LightingNetworkIndicator::Searching, 0, indicator));
+    assert(indicator.red == 0 && indicator.green == 0 && indicator.blue == 0 && indicator.white == 0);
+    assert(lightingRenderNetworkIndicator(LightingNetworkIndicator::Searching, 500, indicator));
+    assert(indicator.blue == 127);
+    assert(lightingRenderNetworkIndicator(LightingNetworkIndicator::Searching, 1000, indicator));
+    assert(indicator.blue == 255);
+    assert(lightingRenderNetworkIndicator(LightingNetworkIndicator::Searching, 1500, indicator));
+    assert(indicator.blue == 127);
+    assert(lightingRenderNetworkIndicator(LightingNetworkIndicator::Searching, 2000, indicator));
+    assert(indicator.blue == 0);
+    assert(lightingRenderNetworkIndicator(LightingNetworkIndicator::Joined, 0, indicator));
+    assert(indicator.red == 0 && indicator.green == 255 && indicator.blue == 0 && indicator.white == 0);
+    assert(lightingRenderNetworkIndicator(LightingNetworkIndicator::Joined, 1999, indicator));
+    assert(!lightingRenderNetworkIndicator(LightingNetworkIndicator::Joined, 2000, indicator));
+
     const RgbwColor start{0, 100, 200, 255};
     const RgbwColor end{200, 0, 100, 0};
     RgbwColor blended = lightingBlend(start, end, 0, 1000);
@@ -145,6 +162,11 @@ int main()
     state.speed = 1;
     color = lightingRender(state, 333);
     assert(color.red > color.green && color.green > 0);
+    color = lightingRender(state, 15000);
+    assert(color.green > 250 && color.blue > 250 && color.red < 5);
+    state.speed = 255;
+    color = lightingRender(state, 500);
+    assert(color.green > 250 && color.blue > 250 && color.red < 5);
     state.speed = 255;
     state.effect = LightingEffect::Breathing;
     color = lightingRender(state, 0);

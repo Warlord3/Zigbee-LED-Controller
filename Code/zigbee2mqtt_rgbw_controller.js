@@ -28,6 +28,37 @@ const colorOrderCluster = m.deviceAddCustomCluster(colorOrderClusterName, {
     commands: {},
     commandsResponse: {},
 });
+const buttonEventsClusterName = 'rgbwButtonEvents';
+const buttonEventTypes = [undefined, 'single', 'double', 'long'];
+const buttonActions = [1, 2].flatMap((button) =>
+    buttonEventTypes.slice(1).map((event) => `button_${button}_${event}`));
+const buttonEventsCluster = m.deviceAddCustomCluster(buttonEventsClusterName, {
+    name: buttonEventsClusterName,
+    ID: 0xFC03,
+    attributes: {
+        button1Event: { name: 'button1Event', ID: 0x0000, type: Zcl.DataType.UINT8, report: true },
+        button2Event: { name: 'button2Event', ID: 0x0001, type: Zcl.DataType.UINT8, report: true },
+    },
+    commands: {},
+    commandsResponse: {},
+});
+const configureDevice = async (device, coordinatorEndpoint) => {
+    const endpoint = device.getEndpoint(10);
+    await endpoint.bind(cluster, coordinatorEndpoint);
+    await endpoint.configureReporting(cluster, [
+        { attribute: 'effect', minimumReportInterval: 0, maximumReportInterval: 3600, reportableChange: 1 },
+        { attribute: 'speed', minimumReportInterval: 0, maximumReportInterval: 3600, reportableChange: 1 },
+        { attribute: 'ledStatus', minimumReportInterval: 0, maximumReportInterval: 3600, reportableChange: 1 },
+    ]);
+    await endpoint.read(cluster, ['effect', 'speed', 'ledStatus']);
+    await endpoint.bind(colorOrderClusterName, coordinatorEndpoint);
+    await endpoint.configureReporting(colorOrderClusterName, [
+        { attribute: 'colorOrder', minimumReportInterval: 0, maximumReportInterval: 3600, reportableChange: 1 },
+        { attribute: 'whiteTemperature', minimumReportInterval: 0, maximumReportInterval: 3600, reportableChange: 1 },
+    ]);
+    await endpoint.read(colorOrderClusterName, ['colorOrder', 'whiteTemperature']);
+    await endpoint.bind(buttonEventsClusterName, coordinatorEndpoint);
+};
 
 export default {
     // Diese beiden Werte findest du in Zigbee2MQTT unter dem Gerät -> Tab "Über" (About)
@@ -36,13 +67,23 @@ export default {
     vendor: 'Jan Eric Traut',
     description: 'Eigener RGBW LED-Controller',
     ota: true,
+    onEvent: async (event) => {
+        if (event.type === 'deviceAnnounce') {
+            await event.data.device.getEndpoint(10).read('genOnOff', ['onOff']);
+        }
+    },
     exposes: [
         exposes.presets.enum('lighting_effect', exposes.access.ALL, effects),
         exposes.presets.numeric('effect_speed', exposes.access.ALL).withValueMin(1).withValueMax(255).withValueStep(1),
-        exposes.presets.numeric('led_status', exposes.access.STATE_GET).withDescription('ESP-IDF LED driver status (0 means OK)'),
-        exposes.presets.enum('color_order', exposes.access.ALL, colorOrders).withDescription('Physical LED channel order'),
+        exposes.presets.enum('color_order', exposes.access.ALL, colorOrders)
+            .withDescription('Physical LED channel order').withCategory('config'),
         exposes.presets.enum('white_led_temperature', exposes.access.ALL, whiteTemperatures)
-            .withDescription('Dedicated white LED: 2700 K, 4000 K, or 6500 K'),
+            .withDescription('Dedicated white LED: 2700 K, 4000 K, or 6500 K').withCategory('config'),
+        exposes.presets.enum('button_1_action', exposes.access.STATE, buttonEventTypes.slice(1))
+            .withDescription('Last action from button 1'),
+        exposes.presets.enum('button_2_action', exposes.access.STATE, buttonEventTypes.slice(1))
+            .withDescription('Last action from button 2'),
+        exposes.presets.action(buttonActions),
     ],
     fromZigbee: [{
         cluster,
@@ -63,6 +104,20 @@ export default {
             const result = {};
             if (order !== undefined) result.color_order = order;
             if (temperature !== undefined) result.white_led_temperature = temperature;
+            return result;
+        },
+    }, {
+        cluster: buttonEventsClusterName,
+        type: ['attributeReport', 'readResponse'],
+        convert: (model, msg) => {
+            const result = {};
+            for (const [button, attribute] of [[1, 'button1Event'], [2, 'button2Event']]) {
+                const event = buttonEventTypes[msg.data[attribute]];
+                if (event !== undefined) {
+                    result[`button_${button}_action`] = event;
+                    result.action = `button_${button}_${event}`;
+                }
+            }
             return result;
         },
     }],
@@ -117,27 +172,12 @@ export default {
             return {state: {}};
         },
     }],
-    configure: async (device, coordinatorEndpoint) => {
-        const endpoint = device.getEndpoint(10);
-        await endpoint.bind(cluster, coordinatorEndpoint);
-        await endpoint.configureReporting(cluster, [
-            { attribute: 'effect', minimumReportInterval: 0, maximumReportInterval: 3600, reportableChange: 1 },
-            { attribute: 'speed', minimumReportInterval: 0, maximumReportInterval: 3600, reportableChange: 1 },
-            { attribute: 'ledStatus', minimumReportInterval: 0, maximumReportInterval: 3600, reportableChange: 1 },
-        ]);
-        await endpoint.read(cluster, ['effect', 'speed', 'ledStatus']);
-        await endpoint.bind(colorOrderClusterName, coordinatorEndpoint);
-        await endpoint.configureReporting(colorOrderClusterName, [
-            { attribute: 'colorOrder', minimumReportInterval: 0, maximumReportInterval: 3600, reportableChange: 1 },
-            { attribute: 'whiteTemperature', minimumReportInterval: 0, maximumReportInterval: 3600, reportableChange: 1 },
-        ]);
-        await endpoint.read(colorOrderClusterName, ['colorOrder', 'whiteTemperature']);
-    },
-
     // Aktiviert standardmäßig Ein/Aus, Helligkeit, Farbe (XY/HS) und Farbtemperatur
     extend: [
         effectsCluster,
         colorOrderCluster,
+        buttonEventsCluster,
+        {isModernExtend: true, configure: [configureDevice]},
         m.light({
             effect: false,
             colorTemp: { range: [153, 500], startup: false }, // Mired-Bereich (ggf. anpassen)
