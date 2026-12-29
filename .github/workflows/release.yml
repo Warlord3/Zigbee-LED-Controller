@@ -10,57 +10,74 @@ on:
         options:
           - development
           - release
-      version:
-        description: "MAJOR.MINOR.PATCH.DEVELOPMENT (release: 0; development: 1-254)"
+      release_part:
+        description: Version component to increment for a release (ignored for development)
         required: true
-        type: string
+        type: choice
+        default: patch
+        options:
+          - major
+          - minor
+          - patch
 
 permissions:
   contents: read
 
+concurrency:
+  group: firmware-versioning
+  cancel-in-progress: false
+
 jobs:
-  build:
+  version:
     runs-on: ubuntu-latest
-    container: espressif/idf:v6.1.1
+    permissions:
+      contents: write
     outputs:
       version: ${{ steps.version.outputs.version }}
+      development: ${{ steps.version.outputs.development }}
+      previous_tag: ${{ steps.version.outputs.previous_tag }}
+      major: ${{ steps.version.outputs.major }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Validate and prepare version
+        with:
+          fetch-depth: 0
+      - name: Determine version
         id: version
         shell: bash
         env:
-          REQUESTED_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
           BUILD_TYPE: ${{ inputs.build_type }}
+          RELEASE_PART: ${{ inputs.release_part }}
         run: |
           set -euo pipefail
-          if [[ ! "$REQUESTED_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::Version must be MAJOR.MINOR.PATCH.DEVELOPMENT without leading zeroes."
-            exit 1
-          fi
-          development="${BASH_REMATCH[4]}"
-          if [[ "$BUILD_TYPE" == "release" ]]; then
-            if [[ "$development" != "0" ]]; then
-              echo "::error::Release development number must be 0."
-              exit 1
-            fi
-          elif [[ "$BUILD_TYPE" == "development" ]]; then
-            if [[ "$development" == "0" ]]; then
-              echo "::error::Development number must be nonzero."
-              exit 1
-            fi
-          else
-            echo "::error::Unknown build type."
-            exit 1
-          fi
-          echo "version=$REQUESTED_VERSION" >> "$GITHUB_OUTPUT"
+          bash Code/tests/workflow_version_tests.sh
+          export LATEST_RELEASE_TAG="$(gh release view --json tagName --jq .tagName)"
+          export DEVELOPMENT_TAGS="$(git tag --list 'development/v*')"
+          bash .github/scripts/firmware-version.sh
+      - name: Reserve development version
+        if: inputs.build_type == 'development'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          DEVELOPMENT: ${{ steps.version.outputs.development }}
+        run: |
+          set -euo pipefail
+          tag="development/v${VERSION%%-*}/${DEVELOPMENT}-${VERSION##*-}"
+          git tag "$tag" "$GITHUB_SHA"
+          git push origin "refs/tags/$tag"
 
+  build:
+    needs: version
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1.1
+    steps:
+      - uses: actions/checkout@v4
       - name: Build firmware and OTA package
         shell: bash
         working-directory: Code
         env:
-          BUILD_VERSION: ${{ steps.version.outputs.version }}
+          BUILD_VERSION: ${{ needs.version.outputs.version }}
+          DEVELOPMENT: ${{ needs.version.outputs.development }}
           BUILD_TYPE: ${{ inputs.build_type }}
         run: |
           set -eo pipefail
@@ -68,10 +85,10 @@ jobs:
           set -u
           cmake -P tests/firmware_version_tests.cmake
           if [[ "$BUILD_TYPE" == "release" ]]; then
-            idf.py -D "RGBW_VERSION=$BUILD_VERSION" \
+            idf.py -D "RGBW_VERSION=$BUILD_VERSION" -D "RGBW_DEVELOPMENT_NUMBER=$DEVELOPMENT" \
               -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.release" build
           else
-            idf.py -D "RGBW_VERSION=$BUILD_VERSION" build
+            idf.py -D "RGBW_VERSION=$BUILD_VERSION" -D "RGBW_DEVELOPMENT_NUMBER=$DEVELOPMENT" build
           fi
           ota_version="$(cat build/rgbw_ota_version.txt)"
           python image_builder_tool.py -m 0x1234 -i 0x0001 -v "$ota_version" \
@@ -82,13 +99,13 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ZigbeeLedController-${{ steps.version.outputs.version }}
-          path: Code/ZigbeeLedController-${{ steps.version.outputs.version }}.zip
+          name: ZigbeeLedController-${{ needs.version.outputs.version }}
+          path: Code/ZigbeeLedController-${{ needs.version.outputs.version }}.zip
           if-no-files-found: error
 
   release:
     if: inputs.build_type == 'release'
-    needs: build
+    needs: [version, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -96,18 +113,29 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: ZigbeeLedController-${{ needs.build.outputs.version }}
+          name: ZigbeeLedController-${{ needs.version.outputs.version }}
       - name: Create tag and release
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.build.outputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
+          PREVIOUS_TAG: ${{ needs.version.outputs.previous_tag }}
+          MAJOR: ${{ needs.version.outputs.major }}
+          RELEASE_PART: ${{ inputs.release_part }}
         shell: bash
         run: |
           set -euo pipefail
           tag="v${VERSION}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          branch="release/v${MAJOR}"
+          if [[ "$RELEASE_PART" == "major" ]] && git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "::error::Branch $branch already exists."
+            exit 1
+          fi
           git tag "$tag" "$GITHUB_SHA"
-          git push origin "refs/tags/$tag"
+          if [[ "$RELEASE_PART" == "major" ]]; then
+            git push --atomic --force-with-lease="refs/heads/$branch:" origin \
+              "refs/tags/$tag" "$GITHUB_SHA:refs/heads/$branch"
+          else
+            git push origin "refs/tags/$tag"
+          fi
           gh release create "$tag" "ZigbeeLedController-${VERSION}.zip" \
-            --verify-tag --title "$VERSION" --generate-notes
+            --verify-tag --latest --title "$VERSION" --generate-notes --notes-start-tag "$PREVIOUS_TAG"

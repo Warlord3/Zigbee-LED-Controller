@@ -19,38 +19,49 @@ the previously cached version is shown.
 
 ## Builds and releases
 
-Run **Build firmware** from GitHub Actions and enter a
-`MAJOR.MINOR.PATCH.DEVELOPMENT` version. A release must have development number
-`0`, for example `1.1.0.0`. It creates a `v1.1.0.0` Git tag at the selected
-commit and a GitHub release containing a zip with the Zigbee OTA image and the
-Zigbee2MQTT converter. Existing tags cannot be reused. Repository settings must
-allow Actions to write contents and tags.
+Run **Build firmware** from GitHub Actions and select `development` or
+`release`. The workflow uses the latest published, non-prerelease GitHub
+release as its version base; an existing release is required. For a release,
+select `major`, `minor`, or `patch` to increment that component and reset the
+less significant components. For example, a patch release after `v1.0.0.0`
+is `v1.0.1`. The selected commit is tagged and published with a zip containing
+the Zigbee OTA image and Zigbee2MQTT converter. A major release also creates
+the branch `release/vMAJOR` at that commit; an existing branch cannot be
+reused. Repository settings must allow Actions to write tags and branches.
 The release build uses Info as both the default and maximum application log
 level, and Info for bootloader logging. Development logging is unchanged.
 
-A development build must have a development number from `1` to `254`, for
-example `1.1.0.1`. Its zip is uploaded as a workflow artifact; it does not
-create a tag or GitHub release. Download the artifact and extract its zip before
-using either file.
+Development builds use the next patch version with a random four-digit
+hexadecimal suffix, for example `1.0.1-a1b2`. The release selection is ignored.
+The zip is uploaded as a workflow artifact; no GitHub release is created.
+Download the artifact and extract its zip before using either file.
+The workflow reserves an increasing OTA sequence number in a tag such as
+`development/v1.0.1/1-a1b2`, even if the build subsequently fails. Do not
+delete or modify these tags: they prevent OTA version and suffix reuse. After
+254 development builds for a patch version, publish a release before building
+more. Workflow runs are serialized to protect version allocation; GitHub may
+cancel older pending runs when more than one run is waiting.
 
 The Zigbee OTA file version is the ordered 32-bit value
 `(MAJOR << 24) | (MINOR << 16) | (PATCH << 8) | OTA_DEVELOPMENT`.
-Major, minor and patch are limited to 0-255. `OTA_DEVELOPMENT` is the development
-number, except that a release's `0` is encoded as `255` so it sorts after its
-development builds. The all-ones OTA value is reserved. Increment the
-development number for each build that must update an earlier one. OTA updates
-only accept a strictly higher file version: for example, `1.0.0.0` ->
-`1.1.0.1` -> `1.1.0.2` -> `1.1.0.0` is valid. A development build of
-`1.1.0` cannot update the already released `1.1.0.0`.
+Major, minor and patch are limited to 0-255. `OTA_DEVELOPMENT` is the
+development sequence number from 1 to 254, or 255 for a release. The all-ones
+OTA value is reserved. OTA updates only accept a strictly higher file version:
+for example, `1.0.0` -> `1.0.1-a1b2` (sequence 1) -> `1.0.1-c3d4`
+(sequence 2) -> `1.0.1` is valid. The random suffix is an identifier, not the
+OTA sequence number.
 
-For local builds, `idf.py -D RGBW_VERSION=1.1.0.1 build` sets both the
-firmware build ID and the OTA file version. The default is `1.0.0.0`. The build
-writes the numeric value to `build/rgbw_ota_version.txt`; pass it to the image
-builder as `--file-version` so the firmware and OTA header agree. Reusing an
-OTA version for different builds prevents updating between them.
+For local builds, `idf.py -D RGBW_VERSION=1.0.1-a1b2 -D RGBW_DEVELOPMENT_NUMBER=1 build`
+sets the build ID and OTA file version. Releases use a three-part version and
+development number `0`; the defaults are `1.0.0` and `0`. Choose local
+development numbers carefully so they do not conflict with workflow builds.
+The build writes the numeric value to `build/rgbw_ota_version.txt`; pass it to
+the image builder as `--file-version` so the firmware and OTA header agree.
+Reusing an OTA version for different builds prevents updating between them.
 
 Run `cmake -P tests/firmware_version_tests.cmake` to test OTA version ordering
-and validation.
+and validation, and `bash tests/workflow_version_tests.sh` to test workflow
+version selection.
 
 Only a Zigbee OTA file with a 56-byte mandatory header, no optional fields, and
 one upgrade-image sub-element is accepted. Espressif's

@@ -5,7 +5,7 @@
 #include <cstdint>
 
 #ifndef RGBW_VERSION_STRING
-#define RGBW_VERSION_STRING "1.0.0.0"
+#define RGBW_VERSION_STRING "1.0.0"
 #endif
 
 #ifndef RGBW_OTA_FILE_VERSION
