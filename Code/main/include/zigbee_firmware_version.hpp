@@ -1,22 +1,24 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
-constexpr std::array<uint8_t, 11> zigbeeFirmwareVersion(uint32_t version)
-{
-    std::array<uint8_t, 11> result{};
-    uint32_t remaining = version;
-    do
-    {
-        ++result[0];
-        remaining /= 10;
-    } while (remaining != 0);
+#ifndef RGBW_VERSION_STRING
+#define RGBW_VERSION_STRING "1.0.0.0"
+#endif
 
-    for (uint8_t index = result[0]; index > 0; --index)
-    {
-        result[index] = static_cast<uint8_t>('0' + version % 10);
-        version /= 10;
-    }
+#ifndef RGBW_OTA_FILE_VERSION
+#define RGBW_OTA_FILE_VERSION 16777471
+#endif
+
+template <std::size_t N>
+constexpr std::array<uint8_t, N> zigbeeFirmwareVersion(const char (&version)[N])
+{
+    static_assert(N > 1 && N <= 17, "Zigbee SWBuildID must contain 1 to 16 characters");
+    std::array<uint8_t, N> result{};
+    result[0] = static_cast<uint8_t>(N - 1);
+    for (std::size_t index = 1; index < N; ++index)
+        result[index] = static_cast<uint8_t>(version[index - 1]);
     return result;
 }

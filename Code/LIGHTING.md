@@ -66,9 +66,10 @@ and check the corresponding response for errors. The converter exposes
 `lighting_effect`, `effect_speed`, `color_order` (RGBW or
 GRBW), and `white_led_temperature` (`warm_white`, `neutral_white`, or
 `cold_white`). Color order and white LED temperature appear under Configuration
-in Home Assistant. LED status remains available through the effects cluster and
-MQTT but is not exposed as a sensor. The standard light effect control is disabled; use `lighting_effect`
-for the custom effects. Effect reports require a binding from endpoint 10, cluster `0xFC01`,
+in Home Assistant. The effects cluster contains only the effect and speed
+attributes; LED driver errors are available in the serial logs. The standard
+light effect control is disabled; use `lighting_effect` for the custom effects.
+Effect reports require a binding from endpoint 10, cluster `0xFC01`,
 to the coordinator. If the firmware logs `bindings=0`, rerun configuration and
 check the Zigbee2MQTT response.
 
@@ -117,7 +118,7 @@ normal store and recall do not require viewing the extension. Test the chosen
 Zigbee2MQTT version and physical device, including group recall and reboot.
 
 Serial logs under `zigbee-rgbw` show effects-cluster initialization, effect
-and speed writes, rejected values, effect cancellation, and LED status updates.
+and speed writes, rejected values, and effect cancellation.
 The `lighting` tag logs task startup, applied effect or speed changes, driver
 errors, and recovery. It also logs the logical, brightness-scaled RGBW values
 when a static state is applied, before the physical color-order mapping.

@@ -228,12 +228,12 @@ static void testOtaImageRejectsInvalidData()
 
 static void testZigbeeFirmwareVersion()
 {
-    const auto zero = zigbeeFirmwareVersion(0);
-    assert(zero[0] == 1 && zero[1] == '0');
-    const auto version = zigbeeFirmwareVersion(12345);
-    assert(version[0] == 5 && std::memcmp(version.data() + 1, "12345", 5) == 0);
-    const auto maximum = zigbeeFirmwareVersion(UINT32_MAX);
-    assert(maximum[0] == 10 && std::memcmp(maximum.data() + 1, "4294967295", 10) == 0);
+    constexpr auto release = zigbeeFirmwareVersion("1.2.3.0");
+    assert(release[0] == 7 && std::memcmp(release.data() + 1, "1.2.3.0", 7) == 0);
+    constexpr auto development = zigbeeFirmwareVersion("1.2.3.42");
+    assert(development[0] == 8 && std::memcmp(development.data() + 1, "1.2.3.42", 8) == 0);
+    constexpr auto maximum = zigbeeFirmwareVersion("255.255.255.254");
+    assert(maximum[0] == 15 && std::memcmp(maximum.data() + 1, "255.255.255.254", 15) == 0);
 }
 
 int main(int argc, char **argv)

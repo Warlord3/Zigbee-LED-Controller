@@ -70,8 +70,10 @@ namespace
 extern "C" void app_main(void)
 {
     esp_log_level_set("*", ESP_LOG_INFO);
+#if CONFIG_LOG_MAXIMUM_LEVEL > 3
     esp_log_level_set(kTag, ESP_LOG_DEBUG);
-    ESP_LOGI(kTag, "Current firmware version: %lu (0x%08lx)",
+#endif
+    ESP_LOGI(kTag, "Current firmware version: %s, OTA file version: %lu (0x%08lx)", RGBW_VERSION_STRING,
              static_cast<unsigned long>(kOtaFileVersion), static_cast<unsigned long>(kOtaFileVersion));
     ESP_ERROR_CHECK(ota_boot_check_start());
     gpio_config_t config{};

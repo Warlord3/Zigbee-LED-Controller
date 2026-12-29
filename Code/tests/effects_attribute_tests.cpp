@@ -11,7 +11,6 @@ EffectsAttributeWriter *writer;
 ezb_zcl_status_t next_status = EZB_ZCL_STATUS_SUCCESS;
 unsigned internal_callbacks = 0;
 uint8_t stored_effect = 3;
-uint32_t stored_status = 0;
 ezb_err_t next_report_status = EZB_ERR_NONE;
 unsigned reports = 0;
 }
@@ -39,11 +38,6 @@ ezb_zcl_status_t ezb_zcl_set_attr_value(uint8_t endpoint, uint16_t cluster, uint
     {
         if (attribute == kEffectAttributeId)
             stored_effect = *static_cast<uint8_t *>(value);
-        else
-        {
-            assert(attribute == kLedStatusAttributeId);
-            stored_status = *static_cast<uint32_t *>(value);
-        }
     }
     return next_status;
 }
@@ -61,12 +55,8 @@ int main()
     next_report_status = EZB_ERR_FAIL;
     assert(instance.reportEffect() == EZB_ERR_FAIL && reports == 2);
 
-    uint32_t status = 0x1234;
-    assert(instance.set(kLedStatusAttributeId, &status) == EZB_ZCL_STATUS_SUCCESS);
-    assert(stored_status == status && internal_callbacks == 2 && !instance.isUpdating());
-
     next_status = EZB_ZCL_STATUS_FAIL;
     effect = 3;
     assert(instance.set(kEffectAttributeId, &effect) == EZB_ZCL_STATUS_FAIL);
-    assert(stored_effect == 0 && internal_callbacks == 3 && !instance.isUpdating());
+    assert(stored_effect == 0 && internal_callbacks == 2 && !instance.isUpdating());
 }

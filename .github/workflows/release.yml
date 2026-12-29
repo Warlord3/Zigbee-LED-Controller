@@ -1,0 +1,113 @@
+name: Build firmware
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: Build type
+        required: true
+        type: choice
+        options:
+          - development
+          - release
+      version:
+        description: "MAJOR.MINOR.PATCH.DEVELOPMENT (release: 0; development: 1-254)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1.1
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate and prepare version
+        id: version
+        shell: bash
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+          BUILD_TYPE: ${{ inputs.build_type }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$REQUESTED_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Version must be MAJOR.MINOR.PATCH.DEVELOPMENT without leading zeroes."
+            exit 1
+          fi
+          development="${BASH_REMATCH[4]}"
+          if [[ "$BUILD_TYPE" == "release" ]]; then
+            if [[ "$development" != "0" ]]; then
+              echo "::error::Release development number must be 0."
+              exit 1
+            fi
+          elif [[ "$BUILD_TYPE" == "development" ]]; then
+            if [[ "$development" == "0" ]]; then
+              echo "::error::Development number must be nonzero."
+              exit 1
+            fi
+          else
+            echo "::error::Unknown build type."
+            exit 1
+          fi
+          echo "version=$REQUESTED_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Build firmware and OTA package
+        shell: bash
+        working-directory: Code
+        env:
+          BUILD_VERSION: ${{ steps.version.outputs.version }}
+          BUILD_TYPE: ${{ inputs.build_type }}
+        run: |
+          set -eo pipefail
+          . "$IDF_PATH/export.sh"
+          set -u
+          cmake -P tests/firmware_version_tests.cmake
+          if [[ "$BUILD_TYPE" == "release" ]]; then
+            idf.py -D "RGBW_VERSION=$BUILD_VERSION" \
+              -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.release" build
+          else
+            idf.py -D "RGBW_VERSION=$BUILD_VERSION" build
+          fi
+          ota_version="$(cat build/rgbw_ota_version.txt)"
+          python image_builder_tool.py -m 0x1234 -i 0x0001 -v "$ota_version" \
+            -g "$BUILD_VERSION" --tag 0x0000 build/ZigbeeLedController.bin
+          printf -v ota_file '1234-0001-%08X-ota-file.zigbee' "$ota_version"
+          python -m zipfile -c "ZigbeeLedController-${BUILD_VERSION}.zip" \
+            "$ota_file" zigbee2mqtt_rgbw_controller.js
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ZigbeeLedController-${{ steps.version.outputs.version }}
+          path: Code/ZigbeeLedController-${{ steps.version.outputs.version }}.zip
+          if-no-files-found: error
+
+  release:
+    if: inputs.build_type == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ZigbeeLedController-${{ needs.build.outputs.version }}
+      - name: Create tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="v${VERSION}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag "$tag" "$GITHUB_SHA"
+          git push origin "refs/tags/$tag"
+          gh release create "$tag" "ZigbeeLedController-${VERSION}.zip" \
+            --verify-tag --title "$VERSION" --generate-notes

@@ -4,5 +4,11 @@
 # CMakeLists in this exact order for cmake to work correctly
 cmake_minimum_required(VERSION 3.16)
 
+set(RGBW_VERSION "1.0.0.0" CACHE STRING "Firmware version")
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/firmware_version.cmake")
+file(WRITE "${CMAKE_BINARY_DIR}/rgbw_ota_version.txt" "${ota_file_version}\n")
+set(PROJECT_VER "${RGBW_VERSION}")
+add_compile_definitions(RGBW_VERSION_STRING="${RGBW_VERSION}" RGBW_OTA_FILE_VERSION=${ota_file_version})
+
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(ZigbeeLedController)

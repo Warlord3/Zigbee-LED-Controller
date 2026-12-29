@@ -27,7 +27,7 @@ async function main() {
             },
             access: {ALL: 7, STATE: 1, STATE_GET: 5},
         },
-        'zigbee-herdsman': {Zcl: {DataType: {UINT8: 0x20, UINT32: 0x23}}},
+        'zigbee-herdsman': {Zcl: {DataType: {UINT8: 0x20}}},
     };
     const code = fs.readFileSync(require('node:path').join(__dirname, '..', 'zigbee2mqtt_rgbw_controller.js'), 'utf8');
     const module = new vm.SourceTextModule(code);
@@ -48,7 +48,7 @@ async function main() {
         assert.equal(setting.access, 7);
         assert.equal(setting.category, 'config');
     }
-    assert.equal(definition.exposes.some((item) => item.name === 'led_status'), false);
+    assert.equal(definition.toZigbee[0].key.includes('led_status'), false);
     for (const button of [1, 2]) {
         const sensor = definition.exposes.find((item) => item.name === `button_${button}_action`);
         assert.ok(sensor);
@@ -76,12 +76,10 @@ async function main() {
     assert.equal(writes[1].data.speed, 255);
     await assert.rejects(() => to.convertSet(entity, 'effect_speed', 0));
     await assert.rejects(() => to.convertSet(entity, 'lighting_effect', 'invalid'));
-    await to.convertGet(entity, 'led_status');
-    assert.equal(reads[0].attributes[0], 'ledStatus');
     const report = from.convert(null, {data: {effect: 2, speed: 10, ledStatus: 0}});
     assert.equal(report.lighting_effect, 'breathing');
     assert.equal(report.effect_speed, 10);
-    assert.equal(report.led_status, 0);
+    assert.equal(report.led_status, undefined);
     assert.equal(from.convert(null, {data: {effect: 0}}).lighting_effect, 'static');
 
     const colorOrderTo = definition.toZigbee[1];
@@ -168,7 +166,10 @@ async function main() {
             ...definition.extend.flatMap((item) => item.configure ?? []),
         ];
         for (const configure of configureFunctions) await configure(device, {});
+        assert.deepEqual(Object.keys(registered.get('rgbwEffects').attributes), ['effect', 'speed']);
         assert.deepEqual(configured.map((entry) => entry[0]), ['bind', 'report', 'read', 'bind', 'report', 'read', 'bind']);
+        assert.deepEqual(configured[1][2].map((item) => item.attribute), ['effect', 'speed']);
+        assert.deepEqual(configured[2][2], ['effect', 'speed']);
         assert.equal(configured[3][1], 'rgbwColorOrder');
         assert.equal(configured[4][2][1].attribute, 'whiteTemperature');
         assert.equal(configured[5][2][1], 'whiteTemperature');

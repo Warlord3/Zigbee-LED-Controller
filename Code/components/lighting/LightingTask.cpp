@@ -19,8 +19,6 @@ namespace
     };
     QueueHandle_t s_queue = nullptr;
     QueueHandle_t s_indicator_queue = nullptr;
-    LightingErrorCallback s_error_callback = nullptr;
-
     void task(void *argument)
     {
         TaskHandle_t starter = static_cast<TaskHandle_t>(argument);
@@ -99,9 +97,9 @@ namespace
             }
             if (err == ESP_OK)
                 previous_color = color;
-            if (err != previous_error && s_error_callback != nullptr && s_error_callback(err) == ESP_OK)
+            if (err != previous_error)
             {
-                if (err == ESP_OK)
+                if (err == ESP_OK && previous_error != ESP_OK)
                     ESP_LOGI(kTag, "LED output recovered");
                 previous_error = err;
             }
@@ -109,7 +107,7 @@ namespace
     }
 }
 
-esp_err_t lightingTaskStart(LightingErrorCallback callback)
+esp_err_t lightingTaskStart()
 {
     if (s_queue != nullptr)
         return ESP_ERR_INVALID_STATE;
@@ -123,7 +121,6 @@ esp_err_t lightingTaskStart(LightingErrorCallback callback)
         s_queue = nullptr;
         return ESP_ERR_NO_MEM;
     }
-    s_error_callback = callback;
     if (xTaskCreate(task, "lighting", 4096, xTaskGetCurrentTaskHandle(), 5, nullptr) != pdPASS)
     {
         vQueueDelete(s_queue);

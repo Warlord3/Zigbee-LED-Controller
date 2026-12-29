@@ -10,7 +10,6 @@ const effectsCluster = m.deviceAddCustomCluster(cluster, {
     attributes: {
         effect: { name: 'effect', ID: 0x0000, type: Zcl.DataType.UINT8, write: true, report: true, min: 0, max: 3 },
         speed: { name: 'speed', ID: 0x0001, type: Zcl.DataType.UINT8, write: true, report: true, min: 1, max: 255 },
-        ledStatus: { name: 'ledStatus', ID: 0x0002, type: Zcl.DataType.UINT32, report: true },
     },
     commands: {},
     commandsResponse: {},
@@ -48,9 +47,8 @@ const configureDevice = async (device, coordinatorEndpoint) => {
     await endpoint.configureReporting(cluster, [
         { attribute: 'effect', minimumReportInterval: 0, maximumReportInterval: 3600, reportableChange: 1 },
         { attribute: 'speed', minimumReportInterval: 0, maximumReportInterval: 3600, reportableChange: 1 },
-        { attribute: 'ledStatus', minimumReportInterval: 0, maximumReportInterval: 3600, reportableChange: 1 },
     ]);
-    await endpoint.read(cluster, ['effect', 'speed', 'ledStatus']);
+    await endpoint.read(cluster, ['effect', 'speed']);
     await endpoint.bind(colorOrderClusterName, coordinatorEndpoint);
     await endpoint.configureReporting(colorOrderClusterName, [
         { attribute: 'colorOrder', minimumReportInterval: 0, maximumReportInterval: 3600, reportableChange: 1 },
@@ -92,7 +90,6 @@ export default {
             const result = {};
             if (msg.data.effect !== undefined && effects[msg.data.effect] !== undefined) result.lighting_effect = effects[msg.data.effect];
             if (msg.data.speed !== undefined) result.effect_speed = msg.data.speed;
-            if (msg.data.ledStatus !== undefined) result.led_status = msg.data.ledStatus;
             return result;
         },
     }, {
@@ -122,7 +119,7 @@ export default {
         },
     }],
     toZigbee: [{
-        key: ['lighting_effect', 'effect_speed', 'led_status'],
+        key: ['lighting_effect', 'effect_speed'],
         convertSet: async (entity, key, value) => {
             if (key === 'lighting_effect') {
                 const index = effects.indexOf(value);
@@ -137,7 +134,7 @@ export default {
             return { state: { [key]: value } };
         },
         convertGet: async (entity, key) => {
-            await entity.read(cluster, [{ lighting_effect: 'effect', effect_speed: 'speed', led_status: 'ledStatus' }[key]]);
+            await entity.read(cluster, [{ lighting_effect: 'effect', effect_speed: 'speed' }[key]]);
         },
     }, {
         key: ['color_order', 'white_led_temperature'],

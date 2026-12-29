@@ -74,7 +74,7 @@ namespace
     };
     constexpr uint8_t kSerialNumberLength = 12;
     uint8_t s_serial_number[kSerialNumberLength + 1] = {kSerialNumberLength};
-    constexpr auto kSoftwareBuildId = zigbeeFirmwareVersion(kOtaFileVersion);
+    constexpr auto kSoftwareBuildId = zigbeeFirmwareVersion(RGBW_VERSION_STRING);
     constexpr uint8_t kDefaultName[] = {
         15,
         'R',
@@ -112,7 +112,6 @@ namespace
     uint8_t s_effect_speed = 128;
     uint8_t s_color_order = static_cast<uint8_t>(ColorOrder::Grbw);
     uint8_t s_white_temperature = static_cast<uint8_t>(WhiteTemperature::Warm);
-    uint32_t s_led_status = 0;
     uint8_t s_button1_event = 0;
     uint8_t s_button2_event = 0;
     ezb_zcl_cluster_desc_t s_color_control_cluster = nullptr;
@@ -137,26 +136,6 @@ namespace
             return "fire";
         }
         return "unknown";
-    }
-
-    void updateLedStatus(void *context)
-    {
-        s_led_status = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(context));
-        const ezb_zcl_status_t status = s_effects_writer.set(kLedStatusAttributeId, &s_led_status);
-        if (status != EZB_ZCL_STATUS_SUCCESS)
-            ESP_LOGE(kTag, "Failed to update LED status: ZCL status=0x%02x", static_cast<unsigned>(status));
-        else
-            ESP_LOGI(kTag, "Effects cluster LED status updated: 0x%08lx",
-                     static_cast<unsigned long>(s_led_status));
-    }
-
-    esp_err_t lightingError(esp_err_t error)
-    {
-        const esp_err_t err = esp_zigbee_task_queue_post(
-            updateLedStatus, reinterpret_cast<void *>(static_cast<uintptr_t>(error)));
-        if (err != ESP_OK)
-            ESP_LOGE(kTag, "Failed to post LED status: %s", esp_err_to_name(err));
-        return err;
     }
 
     esp_err_t stopEffect()
@@ -1295,10 +1274,6 @@ namespace
             effects_cluster, kEffectSpeedAttributeId, EZB_ZCL_ATTR_TYPE_UINT8,
             EZB_ZCL_ATTR_ACCESS_READ_WRITE | EZB_ZCL_ATTR_ACCESS_REPORTING, &s_effect_speed);
         ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(zigbee_err), kTag, "Failed to add effect speed attribute");
-        zigbee_err = ezb_zcl_custom_cluster_desc_add_attr(
-            effects_cluster, kLedStatusAttributeId, EZB_ZCL_ATTR_TYPE_UINT32,
-            EZB_ZCL_ATTR_ACCESS_READ_ONLY | EZB_ZCL_ATTR_ACCESS_REPORTING, &s_led_status);
-        ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(zigbee_err), kTag, "Failed to add LED status attribute");
         zigbee_err = ezb_af_endpoint_add_cluster_desc(light_endpoint, effects_cluster);
         ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(zigbee_err), kTag, "Failed to add effects cluster");
         const ezb_zcl_custom_cluster_config_t order_config{kColorOrderClusterId, colorOrderClusterInit, nullptr};
@@ -1397,7 +1372,9 @@ namespace
 
     void zigbeeTask(void *)
     {
+#if CONFIG_LOG_MAXIMUM_LEVEL > 3
         esp_log_level_set(kTag, ESP_LOG_DEBUG);
+#endif
         esp_zigbee_config_t config{};
         config.device_config.device_type = EZB_NWK_DEVICE_TYPE_ROUTER;
         config.device_config.install_code_policy = false;
@@ -1536,7 +1513,7 @@ esp_err_t zigbee_app_start()
     }
     ESP_RETURN_ON_ERROR(err, kTag, "Failed to initialize NVS");
 
-    ESP_RETURN_ON_ERROR(lightingTaskStart(lightingError), kTag, "Failed to start lighting task");
+    ESP_RETURN_ON_ERROR(lightingTaskStart(), kTag, "Failed to start lighting task");
     ESP_RETURN_ON_ERROR(loadStartupState(), kTag, "Failed to restore Zigbee startup state");
     ESP_RETURN_ON_ERROR(applyCurrentColor(), kTag, "Failed to apply restored Zigbee power state");
 
