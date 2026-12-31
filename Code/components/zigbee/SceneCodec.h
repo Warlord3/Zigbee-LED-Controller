@@ -95,7 +95,7 @@ inline bool sceneDecodeField(SceneChanges &changes, uint16_t cluster, const uint
     else
     {
         if (length != 12 || value[0] != 1 || value[1] > 2 || value[2] > 254 ||
-            value[3] > 254 || value[10] > static_cast<uint8_t>(LightingEffect::Fire) || value[11] == 0)
+            value[3] > 254 || value[10] > static_cast<uint8_t>(LightingEffect::SunCycle) || value[11] == 0)
             return false;
         const uint16_t x = sceneRead16(value + 4);
         const uint16_t y = sceneRead16(value + 6);

@@ -34,7 +34,7 @@ namespace
         ESP_LOGI(kTag, "Lighting task started");
 
         LightingState state{};
-        int64_t effect_start = esp_timer_get_time();
+        LightingEffectClock effect_clock;
         bool have_state = false;
         bool log_static = false;
         RgbwColor previous_color{};
@@ -50,14 +50,16 @@ namespace
             if (xQueueReceive(s_queue, &update, pdMS_TO_TICKS(kFrameMs)) == pdTRUE)
             {
                 const LightingState &next = update.state;
-                if (!have_state || next.effect != state.effect || next.speed != state.speed)
+                if (!have_state || next.effect != state.effect || next.speed != state.speed ||
+                    next.effect_restart != state.effect_restart)
                 {
-                    effect_start = esp_timer_get_time();
+                    effect_clock.restart(esp_timer_get_time());
                     ESP_LOGI(kTag, "Applying effect=%u speed=%u power=%u level=%u",
                              static_cast<unsigned>(next.effect), static_cast<unsigned>(next.speed),
                              next.on ? 1U : 0U, static_cast<unsigned>(next.level));
                 }
                 state = next;
+                effect_clock.setRunning(state.on, esp_timer_get_time());
                 transition_start_color = previous_color;
                 transition_start = esp_timer_get_time();
                 transition_ms = update.transition_ms;
@@ -73,8 +75,7 @@ namespace
             if (!have_state)
                 continue;
 
-            const auto elapsed = static_cast<uint32_t>((esp_timer_get_time() - effect_start) / 1000);
-            const RgbwColor target = lightingRender(state, elapsed);
+            const RgbwColor target = lightingRender(state, effect_clock.elapsedMs(esp_timer_get_time()));
             const auto transition_elapsed = static_cast<uint32_t>((esp_timer_get_time() - transition_start) / 1000);
             const RgbwColor color = lightingBlend(transition_start_color, target, transition_elapsed, transition_ms);
             RgbwColor output = color;

@@ -18,6 +18,17 @@ int main()
     assert(changes.color && changes.effect && changes.state.color_mode == LightingColorMode::Temperature);
     assert(changes.state.temperature == 400 && changes.state.effect == LightingEffect::Fire && changes.state.speed == 200);
 
+    const LightingEffect sun_effects[] = {LightingEffect::Sunrise, LightingEffect::Sunset, LightingEffect::SunCycle};
+    for (const LightingEffect effect : sun_effects)
+    {
+        state.effect = effect;
+        sceneEncodePrivate(state, encoded);
+        assert(sceneDecodeField(changes, kEffectsClusterId, encoded, sizeof(encoded)));
+        assert(changes.state.effect == effect && changes.state.speed == 200);
+    }
+    encoded[10] = 7;
+    assert(!sceneDecodeField(changes, kEffectsClusterId, encoded, sizeof(encoded)));
+    encoded[10] = static_cast<uint8_t>(LightingEffect::SunCycle);
     encoded[11] = 0;
     assert(!sceneDecodeField(changes, kEffectsClusterId, encoded, sizeof(encoded)));
     assert(!sceneDecodeField(changes, kEffectsClusterId, encoded, sizeof(encoded) - 1));

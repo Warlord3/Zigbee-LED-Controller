@@ -25,7 +25,7 @@ async function main() {
                 numeric: (name, access) => Object.assign(expose(), {name, access}),
                 action: (values) => ({type: 'action', values}),
             },
-            access: {ALL: 7, STATE: 1, STATE_GET: 5},
+            access: {ALL: 7, STATE: 1, SET: 2, STATE_GET: 5},
         },
         'zigbee-herdsman': {Zcl: {DataType: {UINT8: 0x20}}},
     };
@@ -42,6 +42,8 @@ async function main() {
     const definition = module.namespace.default;
     assert.equal(lightOptions.effect, false);
     assert.equal(lightOptions.colorTemp.startup, false);
+    assert.deepEqual(definition.exposes.find((item) => item.name === 'lighting_effect').values.slice(-3),
+        ['sunrise', 'sunset', 'sun_cycle']);
     for (const name of ['color_order', 'white_led_temperature']) {
         const setting = definition.exposes.find((item) => item.name === name);
         assert.ok(setting);
@@ -81,6 +83,22 @@ async function main() {
     assert.equal(report.effect_speed, 10);
     assert.equal(report.led_status, undefined);
     assert.equal(from.convert(null, {data: {effect: 0}}).lighting_effect, 'static');
+    const sunWrites = [];
+    const sunEntity = {write: async (name, data) => sunWrites.push({name, data})};
+    for (const [index, name] of ['sunrise', 'sunset', 'sun_cycle'].entries()) {
+        await to.convertSet(sunEntity, 'lighting_effect', name);
+        assert.equal(sunWrites[index].data.effect, index + 4);
+        assert.equal(from.convert(null, {data: {effect: index + 4}}).lighting_effect, name);
+    }
+    const restarts = [];
+    const restartEntity = {command: async (...args) => restarts.push(args)};
+    await to.convertSet(restartEntity, 'effect_restart', 'restart');
+    assert.deepEqual(restarts, [['rgbwEffects', 'restartEffect', {}]]);
+    await assert.rejects(() => to.convertSet(restartEntity, 'effect_restart', 'stop'));
+    assert.equal(restarts.length, 1);
+    await to.convertGet(entity, 'lighting_effect');
+    assert.equal(reads[0].cluster, 'rgbwEffects');
+    assert.equal(reads[0].attributes[0], 'effect');
 
     const colorOrderTo = definition.toZigbee[1];
     const colorOrderFrom = definition.fromZigbee[1];
@@ -167,6 +185,8 @@ async function main() {
         ];
         for (const configure of configureFunctions) await configure(device, {});
         assert.deepEqual(Object.keys(registered.get('rgbwEffects').attributes), ['effect', 'speed']);
+        assert.equal(registered.get('rgbwEffects').attributes.effect.max, 6);
+        assert.equal(registered.get('rgbwEffects').commands.restartEffect.ID, 0);
         assert.deepEqual(configured.map((entry) => entry[0]), ['bind', 'report', 'read', 'bind', 'report', 'read', 'bind']);
         assert.deepEqual(configured[1][2].map((item) => item.attribute), ['effect', 'speed']);
         assert.deepEqual(configured[2][2], ['effect', 'speed']);

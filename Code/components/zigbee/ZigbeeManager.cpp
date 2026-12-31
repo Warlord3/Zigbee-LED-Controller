@@ -110,6 +110,7 @@ namespace
     uint16_t s_color_temperature_mireds = kDefaultColorTemperatureMireds;
     uint8_t s_effect = 0;
     uint8_t s_effect_speed = 128;
+    uint8_t s_effect_restart = 0;
     uint8_t s_color_order = static_cast<uint8_t>(ColorOrder::Grbw);
     uint8_t s_white_temperature = static_cast<uint8_t>(WhiteTemperature::Warm);
     uint8_t s_button1_event = 0;
@@ -134,6 +135,12 @@ namespace
             return "breathing";
         case LightingEffect::Fire:
             return "fire";
+        case LightingEffect::Sunrise:
+            return "sunrise";
+        case LightingEffect::Sunset:
+            return "sunset";
+        case LightingEffect::SunCycle:
+            return "sun_cycle";
         }
         return "unknown";
     }
@@ -220,6 +227,7 @@ namespace
                                                    : LightingColorMode::Xy;
         state.effect = static_cast<LightingEffect>(s_effect);
         state.speed = s_effect_speed;
+        state.effect_restart = s_effect_restart;
         state.color_order = static_cast<ColorOrder>(s_color_order);
         return state;
     }
@@ -241,7 +249,7 @@ namespace
         const uint8_t requested = *static_cast<const uint8_t *>(value);
         if (attribute == kEffectAttributeId)
         {
-            if (requested <= static_cast<uint8_t>(LightingEffect::Fire))
+            if (requested <= static_cast<uint8_t>(LightingEffect::SunCycle))
                 return EZB_ZCL_STATUS_SUCCESS;
             ESP_LOGW(kTag, "Effects write rejected: invalid effect=%u", static_cast<unsigned>(requested));
             return EZB_ZCL_STATUS_INVALID_VALUE;
@@ -300,6 +308,30 @@ namespace
                      effectName(s_effect), static_cast<unsigned>(s_effect), static_cast<unsigned>(s_effect_speed));
     }
 
+    ezb_zcl_status_t processEffectsCommand(const ezb_zcl_cmd_hdr_t *header, const uint8_t *, uint16_t payload_length)
+    {
+        if (header == nullptr || header->dst_ep != kLightEndpoint || header->cmd_id != kRestartEffectCommandId)
+        {
+            ESP_LOGW(kTag, "Unsupported effects command");
+            return EZB_ZCL_STATUS_UNSUP_CMD;
+        }
+        if (payload_length != 0)
+        {
+            ESP_LOGW(kTag, "Effect restart rejected: unexpected payload length=%u",
+                     static_cast<unsigned>(payload_length));
+            return EZB_ZCL_STATUS_MALFORMED_CMD;
+        }
+        ++s_effect_restart;
+        const esp_err_t err = applyCurrentColor();
+        if (err != ESP_OK)
+        {
+            ESP_LOGE(kTag, "Failed to queue effect restart: %s", esp_err_to_name(err));
+            return EZB_ZCL_STATUS_FAIL;
+        }
+        ESP_LOGI(kTag, "Restarting effect %s (%u)", effectName(s_effect), static_cast<unsigned>(s_effect));
+        return EZB_ZCL_STATUS_SUCCESS;
+    }
+
     void effectsClusterInit(uint8_t endpoint)
     {
         ezb_zcl_custom_cluster_handlers_t handlers{};
@@ -307,6 +339,7 @@ namespace
         handlers.cluster_role = EZB_ZCL_CLUSTER_SERVER;
         handlers.check_value_cb = checkEffectValue;
         handlers.write_attr_cb = effectAttributeWritten;
+        handlers.process_cmd_cb = processEffectsCommand;
         ESP_ERROR_CHECK(esp_zigbee_err_to_esp(ezb_zcl_custom_cluster_handlers_register(&handlers)));
         ESP_LOGI(kTag, "Effects cluster 0x%04x initialized on endpoint %u: effect=%s (%u), speed=%u",
                  static_cast<unsigned>(kEffectsClusterId), static_cast<unsigned>(endpoint),

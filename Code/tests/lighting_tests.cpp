@@ -39,6 +39,22 @@ int main()
     assert(output.red == 20 && output.green == 10 && output.blue == 30 && output.white == 40);
     assert(validColorOrder(0) && validColorOrder(1) && !validColorOrder(2) && !validColorOrder(255));
 
+    LightingEffectClock clock;
+    clock.restart(1000000);
+    assert(clock.elapsedMs(5000000) == 0);
+    clock.setRunning(true, 5000000);
+    clock.setRunning(true, 6000000);
+    assert(clock.elapsedMs(7000000) == 2000);
+    clock.setRunning(false, 7000000);
+    assert(clock.elapsedMs(60000000) == 2000);
+    clock.setRunning(true, 60000000);
+    assert(clock.elapsedMs(61000000) == 3000);
+    clock.restart(61000000);
+    assert(clock.elapsedMs(62000000) == 1000);
+    clock.setRunning(false, 62000000);
+    clock.restart(70000000);
+    assert(clock.elapsedMs(80000000) == 0);
+
     LightingState state{};
     assert(state.color_order == ColorOrder::Grbw);
     assert(state.white_temperature == WhiteTemperature::Warm);
@@ -179,4 +195,54 @@ int main()
     assert(color.blue == 0 && color.white == 0);
     output = colorForOutput(color, ColorOrder::Grbw);
     assert(output.red == color.green && output.green == color.red);
+
+    state.effect = LightingEffect::Sunrise;
+    state.speed = 255;
+    const auto expect_sun = [&state](uint64_t elapsed, RgbwColor expected)
+    {
+        const RgbwColor actual = lightingRender(state, elapsed);
+        assert(actual.red == expected.red && actual.green == expected.green &&
+               actual.blue == expected.blue && actual.white == expected.white);
+    };
+    expect_sun(0, {0, 0, 0, 0});
+    expect_sun(7500, {127, 20, 0, 0});
+    expect_sun(15000, {255, 40, 0, 0});
+    expect_sun(37500, {147, 20, 0, 127});
+    expect_sun(60000, {40, 0, 0, 255});
+    expect_sun(UINT64_C(5000000000), {40, 0, 0, 255});
+
+    state.effect = LightingEffect::Sunset;
+    expect_sun(0, {40, 0, 0, 255});
+    expect_sun(22500, {147, 20, 0, 127});
+    expect_sun(45000, {255, 40, 0, 0});
+    expect_sun(52500, {127, 20, 0, 0});
+    expect_sun(60000, {0, 0, 0, 0});
+    expect_sun(UINT64_C(5000000000), {0, 0, 0, 0});
+
+    state.effect = LightingEffect::SunCycle;
+    expect_sun(0, {0, 0, 0, 0});
+    expect_sun(15000, {255, 40, 0, 0});
+    expect_sun(60000, {40, 0, 0, 255});
+    expect_sun(105000, {255, 40, 0, 0});
+    expect_sun(112500, {127, 20, 0, 0});
+    expect_sun(120000, {0, 0, 0, 0});
+    expect_sun(127500, {127, 20, 0, 0});
+    expect_sun(UINT64_C(5000100000), {40, 0, 0, 255});
+
+    state.effect = LightingEffect::Sunrise;
+    state.speed = 1;
+    expect_sun(225000, {127, 20, 0, 0});
+    expect_sun(450000, {255, 40, 0, 0});
+    expect_sun(1125000, {147, 20, 0, 127});
+    expect_sun(1800000, {40, 0, 0, 255});
+    state.speed = 128;
+    expect_sun(232500, {255, 40, 0, 0});
+    expect_sun(581250, {147, 20, 0, 127});
+    expect_sun(930000, {40, 0, 0, 255});
+    state.level = 127;
+    expect_sun(232500, {127, 20, 0, 0});
+    expect_sun(930000, {20, 0, 0, 127});
+    state.on = false;
+    expect_sun(232500, {0, 0, 0, 0});
+    expect_sun(930000, {0, 0, 0, 0});
 }

@@ -18,9 +18,15 @@ Light endpoint 10 also has custom cluster `0xFC01`:
 
 | Attribute | Type | Access | Meaning |
 | --- | --- | --- | --- |
-| `0x0000` | uint8 | read/write/report | Effect: 0 static, 1 rainbow, 2 breathing, 3 fire |
+| `0x0000` | uint8 | read/write/report | Effect: 0 static, 1 rainbow, 2 breathing, 3 fire, 4 sunrise, 5 sunset, 6 sun cycle |
 | `0x0001` | uint8 | read/write/report | Speed, 1-255; default 128 |
 | `0x0002` | uint32 | read/report | Latest LED driver status; 0 means success |
+
+Cluster `0xFC01` accepts command `0x00` (restart effect, client to server, no
+payload). It restarts the current effect from the beginning, keeping effect,
+speed, and power; while off, the effect stays paused at the start. It has no
+visible result for the static effect. In Zigbee2MQTT, publish
+`{"effect_restart":"restart"}` to the device's `set` topic.
 
 Endpoint 10 also exposes color-order cluster `0xFC02`, attribute `0x0000`
 (uint8, read/write/report): `0` is RGBW and `1` is GRBW. GRBW is the default;
@@ -85,9 +91,22 @@ commands continue to control effects. Changing color or color temperature
 stops the effect, returns to static color, and reports the effect
 attribute to bound Zigbee clients. Rainbow cycles hue
 and keeps the white channel; breathing scales the current color and white
-channel; fire produces a flickering orange with the white channel off. Speed
-1 uses a 30-second cycle and speed 255 uses a 1-second cycle; higher values
-are faster.
+channel; fire produces a flickering orange with the white channel off. For
+these effects, speed 1 uses a 30-second cycle and speed 255 uses a 1-second
+cycle. Higher values are faster.
+
+`sunrise` fades from black to red-orange, transitions to warm daylight, and
+holds there. `sunset` reverses this sequence and holds at black. `sun_cycle`
+repeats both transitions, starting and ending at black. A quarter of each
+transition is spent fading between black and red-orange; the remaining three
+quarters transition between red-orange and daylight. Speed 1 takes 30 minutes
+per transition and speed 255 takes 1 minute; intermediate values are linearly
+interpolated. The sun colors are approximate RGBW mixes and depend on the LEDs.
+
+Switching the light off pauses the running effect (any effect), and switching it
+on continues from the same point. Brightness changes do not pause it. Changing
+the effect or speed restarts it, including while off. The progress is not kept
+across reboots.
 
 ## Scenes
 

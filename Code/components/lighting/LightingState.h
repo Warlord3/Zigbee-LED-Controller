@@ -6,7 +6,7 @@
 #include "WhiteTemperature.h"
 
 enum class LightingColorMode : uint8_t { Xy, HueSaturation, Temperature };
-enum class LightingEffect : uint8_t { Static, Rainbow, Breathing, Fire };
+enum class LightingEffect : uint8_t { Static, Rainbow, Breathing, Fire, Sunrise, Sunset, SunCycle };
 
 struct LightingState
 {
@@ -22,5 +22,7 @@ struct LightingState
     LightingColorMode color_mode{LightingColorMode::Xy};
     LightingEffect effect{LightingEffect::Static};
     uint8_t speed{128};
+    // Changing this value restarts the current effect.
+    uint8_t effect_restart{0};
     ColorOrder color_order{ColorOrder::Grbw};
 };

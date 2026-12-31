@@ -2,16 +2,18 @@ import * as m from 'zigbee-herdsman-converters/lib/modernExtend';
 import * as exposes from 'zigbee-herdsman-converters/lib/exposes';
 import { Zcl } from 'zigbee-herdsman';
 
-const effects = ['static', 'rainbow', 'breathing', 'fire'];
+const effects = ['static', 'rainbow', 'breathing', 'fire', 'sunrise', 'sunset', 'sun_cycle'];
 const cluster = 'rgbwEffects';
 const effectsCluster = m.deviceAddCustomCluster(cluster, {
     name: cluster,
     ID: 0xFC01,
     attributes: {
-        effect: { name: 'effect', ID: 0x0000, type: Zcl.DataType.UINT8, write: true, report: true, min: 0, max: 3 },
+        effect: { name: 'effect', ID: 0x0000, type: Zcl.DataType.UINT8, write: true, report: true, min: 0, max: 6 },
         speed: { name: 'speed', ID: 0x0001, type: Zcl.DataType.UINT8, write: true, report: true, min: 1, max: 255 },
     },
-    commands: {},
+    commands: {
+        restartEffect: { name: 'restartEffect', ID: 0x00, parameters: [] },
+    },
     commandsResponse: {},
 });
 const colorOrderClusterName = 'rgbwColorOrder';
@@ -73,6 +75,8 @@ export default {
     exposes: [
         exposes.presets.enum('lighting_effect', exposes.access.ALL, effects),
         exposes.presets.numeric('effect_speed', exposes.access.ALL).withValueMin(1).withValueMax(255).withValueStep(1),
+        exposes.presets.enum('effect_restart', exposes.access.SET, ['restart'])
+            .withDescription('Restart the current effect from the beginning'),
         exposes.presets.enum('color_order', exposes.access.ALL, colorOrders)
             .withDescription('Physical LED channel order').withCategory('config'),
         exposes.presets.enum('white_led_temperature', exposes.access.ALL, whiteTemperatures)
@@ -119,8 +123,13 @@ export default {
         },
     }],
     toZigbee: [{
-        key: ['lighting_effect', 'effect_speed'],
+        key: ['lighting_effect', 'effect_speed', 'effect_restart'],
         convertSet: async (entity, key, value) => {
+            if (key === 'effect_restart') {
+                if (value !== 'restart') throw new Error(`Invalid effect_restart: ${value}`);
+                await entity.command(cluster, 'restartEffect', {});
+                return { state: {} };
+            }
             if (key === 'lighting_effect') {
                 const index = effects.indexOf(value);
                 if (index < 0) throw new Error(`Unknown lighting effect: ${value}`);
@@ -165,8 +174,8 @@ export default {
             }
             await entity.command('genScenes', 'recall', {
                 groupid, sceneid, transitionTime: Math.round(transition * 10),
-            }, {disableDefaultResponse: true});
-            return {state: {}};
+            }, { disableDefaultResponse: true });
+            return { state: {} };
         },
     }],
     // Aktiviert standardmäßig Ein/Aus, Helligkeit, Farbe (XY/HS) und Farbtemperatur
@@ -174,7 +183,7 @@ export default {
         effectsCluster,
         colorOrderCluster,
         buttonEventsCluster,
-        {isModernExtend: true, configure: [configureDevice]},
+        { isModernExtend: true, configure: [configureDevice] },
         m.light({
             effect: false,
             colorTemp: { range: [153, 500], startup: false }, // Mired-Bereich (ggf. anpassen)
